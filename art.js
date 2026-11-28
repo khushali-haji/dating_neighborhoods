@@ -168,17 +168,16 @@
   }
 
   function posterSVG(code, p, ps) {
-    const [, , ac] = p.pal;
-    const R = rng(parseInt(code, 10) * 17 + 3);
-    const rays = Array.from({ length: 14 }, (_, i) => `<polygon points="200,250 ${200 + 400 * Math.cos(i * Math.PI / 7)},${250 + 400 * Math.sin(i * Math.PI / 7)} ${200 + 400 * Math.cos((i + 0.5) * Math.PI / 7)},${250 + 400 * Math.sin((i + 0.5) * Math.PI / 7)}" fill="#fff" opacity=".06"/>`).join('');
-    const title = ps.title.length > 20 ? ps.title : ps.title;
+    // station-sign poster: black field, white pinstripe, Helvetica, one yellow accent
+    const title = ps.title;
+    const F = 'font-family="Helvetica Neue, Helvetica, Arial, sans-serif"';
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="xMidYMid slice" role="img" aria-label="${title}">
-      <defs><linearGradient id="p${code}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#17142e"/><stop offset="1" stop-color="${shade(ac, -0.55)}"/></linearGradient></defs>
-      <rect width="${W}" height="${H}" fill="url(#p${code})"/>${rays}
-      <text x="200" y="120" font-size="20" font-weight="900" text-anchor="middle" fill="#ffd23f" letter-spacing="3">${ps.rank === 1 ? 'NYC RECORD' : ps.top ? 'NYC LEADERBOARD' : 'REALITY CHECK'}</text>
-      <text x="200" y="250" font-size="120" font-weight="900" text-anchor="middle" fill="#fff">#${ps.rank}</text>
-      <text x="200" y="300" font-size="26" font-weight="900" text-anchor="middle" fill="#fff">${title}</text>
-      <text x="200" y="336" font-size="18" font-weight="700" text-anchor="middle" fill="#ffd23f">${ps.value} · out of 42 areas</text>
+      <rect width="${W}" height="${H}" fill="#0a0a0a"/>
+      <rect x="32" y="${H / 2 - 120}" width="${W - 64}" height="2" fill="#f5f5f2"/>
+      <text x="32" y="${H / 2 - 88}" ${F} font-size="13" font-weight="700" fill="#8a8a86" letter-spacing="2.6">${ps.rank === 1 ? 'NYC RECORD' : ps.top ? 'TOP OF THE LIST' : 'REALITY CHECK'}</text>
+      <text x="28" y="${H / 2 + 20}" ${F} font-size="118" font-weight="700" fill="#ffd100" letter-spacing="-5">#${ps.rank}</text>
+      <text x="32" y="${H / 2 + 62}" ${F} font-size="24" font-weight="700" fill="#f5f5f2" letter-spacing="-.5">${title}</text>
+      <text x="32" y="${H / 2 + 92}" ${F} font-size="14" fill="#8a8a86">${ps.value} · of 42 areas</text>
     </svg>`;
   }
 

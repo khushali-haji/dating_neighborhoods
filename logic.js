@@ -29,15 +29,15 @@
   // ---------------------------------------------------------------- factors
   // best/worst: wording for "Nth-<best>" / "Nth-<worst>" rank labels
   const FACTORS = {
-    rent:    { emoji: '💸', label: 'Rent', best: 'cheapest', worst: 'priciest', src: 'rent' },
-    commute: { emoji: '💼', label: 'Commute', src: 'commute' },
-    transit: { emoji: '🚇', label: 'Subway access', best: 'most stations', worst: 'fewest stations', src: 'transit' },
-    safety:  { emoji: '🛡️', label: 'Safety', best: 'lowest felony rate', worst: 'highest felony rate', src: 'safety' },
-    green:   { emoji: '🌳', label: 'Green space', best: 'most park space', worst: 'least park space', src: 'green' },
-    food:    { emoji: '🍜', label: 'Food scene', best: 'most restaurants', worst: 'fewest restaurants', src: 'food' },
-    density: { emoji: '👥', label: 'Crowd level', best: 'densest', worst: 'least dense', src: 'density' },
-    air:     { emoji: '💨', label: 'Air quality', best: 'cleanest air', worst: 'smoggiest air', src: 'air' },
-    rats:    { emoji: '🐀', label: 'Rat activity', best: 'fewest rat signs', worst: 'most rat signs', src: 'rats' },
+    rent:    { label: 'Rent', best: 'cheapest', worst: 'priciest', src: 'rent' },
+    commute: { label: 'Commute', src: 'commute' },
+    transit: { label: 'Subway access', best: 'most stations', worst: 'fewest stations', src: 'transit' },
+    safety:  { label: 'Safety', best: 'lowest felony rate', worst: 'highest felony rate', src: 'safety' },
+    green:   { label: 'Green space', best: 'most park space', worst: 'least park space', src: 'green' },
+    food:    { label: 'Food scene', best: 'most restaurants', worst: 'fewest restaurants', src: 'food' },
+    density: { label: 'Crowd level', best: 'densest', worst: 'least dense', src: 'density' },
+    air:     { label: 'Air quality', best: 'cleanest air', worst: 'smoggiest air', src: 'air' },
+    rats:    { label: 'Rat activity', best: 'fewest rat signs', worst: 'most rat signs', src: 'rats' },
   };
   const ORDER = ['rent', 'commute', 'transit', 'safety', 'green', 'food', 'density', 'air', 'rats'];
 
@@ -82,7 +82,7 @@
       case 'rats': what = `${num(h.rat_active)} of ${num(h.rat_initial_inspections)} initial inspections found active rat signs (${h.rat_active_pct.toFixed(1)}%).`; break;
     }
     const rl = rankLabel(f, h);
-    return { title: `${FACTORS[f].emoji} ${FACTORS[f].label}`, what, rank: rl ? `${rl} of ${N}` : null, source: `${src.label}${src.dataset ? ' [' + src.dataset + ']' : ''}`, note: src.note };
+    return { title: FACTORS[f].label, what, rank: rl ? `${rl} of ${N}` : null, source: `${src.label}${src.dataset ? ' [' + src.dataset + ']' : ''}`, note: src.note };
   }
 
   function commuteText(h, u) {
@@ -171,38 +171,38 @@
     const t = tokens(h), F = FACTORS[f], rl = rankLabel(f, h);
     switch (f) {
       case 'rent': return good
-        ? `${F.emoji} Typical rent is ${t.rent}, which fits your ${BUDGET_NAME[u.budget]} budget (${rl} of ${N}).`
-        : `${F.emoji} Typical rent is ${t.rent} (${rl} of ${N}), which is above your ${BUDGET_NAME[u.budget]} budget.`;
+        ? `Typical rent is ${t.rent}, which fits your ${BUDGET_NAME[u.budget]} budget (${rl} of ${N}).`
+        : `Typical rent is ${t.rent} (${rl} of ${N}), which is above your ${BUDGET_NAME[u.budget]} budget.`;
       case 'commute': {
         const m = h.commute_min[u.work], w = META.work_areas[u.work];
-        if (h.code === u.work) return `${F.emoji} You'd already be at work: ${w}.`;
-        if (m == null) return `${F.emoji} There's no subway route to ${w} (ferries and buses aren't modeled).`;
-        return good ? `${F.emoji} About ${m} minutes by subway to ${w}.` : `${F.emoji} About ${m} minutes by subway to ${w}, longer than you'd like.`;
+        if (h.code === u.work) return `You'd already be at work: ${w}.`;
+        if (m == null) return `There's no subway route to ${w} (ferries and buses aren't modeled).`;
+        return good ? `About ${m} minutes by subway to ${w}.` : `About ${m} minutes by subway to ${w}, longer than you'd like.`;
       }
       case 'transit': return good
-        ? `${F.emoji} ${t.stations} subway stations (${rl}), serving the ${t.lines}.`
-        : `${F.emoji} ${h.stations === 0 ? 'No subway stations' : 'Only ' + t.stations + ' subway station' + (h.stations === 1 ? '' : 's')} (${rl}). You'd lean on buses, rail or a car.`;
+        ? `${t.stations} subway stations (${rl}), serving the ${t.lines}.`
+        : `${h.stations === 0 ? 'No subway stations' : 'Only ' + t.stations + ' subway station' + (h.stations === 1 ? '' : 's')} (${rl}). You'd lean on buses, rail or a car.`;
       case 'safety': return good
-        ? `${F.emoji} ${t.crime} felony complaints per 1,000 residents (${rl} of ${N}).`
-        : `${F.emoji} ${t.crime} felony complaints per 1,000 residents (${rl} of ${N}), and you rated safety ${u.imp.safety}/5.`;
+        ? `${t.crime} felony complaints per 1,000 residents (${rl} of ${N}).`
+        : `${t.crime} felony complaints per 1,000 residents (${rl} of ${N}), and you rated safety ${u.imp.safety}/5.`;
       case 'green': return good
-        ? `${F.emoji} ${t.park} acres of parkland per 1,000 residents (${rl} of ${N}).`
-        : `${F.emoji} Only ${t.park} acres of parkland per 1,000 residents (${rl} of ${N}).`;
+        ? `${t.park} acres of parkland per 1,000 residents (${rl} of ${N}).`
+        : `Only ${t.park} acres of parkland per 1,000 residents (${rl} of ${N}).`;
       case 'food': return good
-        ? `${F.emoji} ${t.food} restaurants per sq km (${rl} of ${N}).`
-        : `${F.emoji} Just ${t.food} restaurants per sq km (${rl} of ${N}).`;
+        ? `${t.food} restaurants per sq km (${rl} of ${N}).`
+        : `Just ${t.food} restaurants per sq km (${rl} of ${N}).`;
       case 'density': {
         const wantQuiet = VIBES[u.vibe] <= 0.5;
         return good
-          ? `${F.emoji} At ${t.density} people per sq km, the crowd level matches your ${wantQuiet ? 'low-key' : 'high-energy'} Saturday.`
-          : `${F.emoji} At ${t.density} people per sq km, I'm ${wantQuiet ? 'busier' : 'sleepier'} than your Saturday-night taste.`;
+          ? `At ${t.density} people per sq km, the crowd level matches your ${wantQuiet ? 'low-key' : 'high-energy'} Saturday.`
+          : `At ${t.density} people per sq km, I'm ${wantQuiet ? 'busier' : 'sleepier'} than your Saturday-night taste.`;
       }
       case 'air': return good
-        ? `${F.emoji} PM2.5 of ${t.pm25} µg/m³, the ${rl} of ${N}.`
-        : `${F.emoji} PM2.5 of ${t.pm25} µg/m³, the ${rl} of ${N}.`;
+        ? `PM2.5 of ${t.pm25} µg/m³, the ${rl} of ${N}.`
+        : `PM2.5 of ${t.pm25} µg/m³, the ${rl} of ${N}.`;
       case 'rats': return good
-        ? `${F.emoji} ${t.rat_pct} of initial rat inspections found active signs (${rl}).`
-        : `${F.emoji} ${t.rat_pct} of initial rat inspections found active signs (${rl}).`;
+        ? `${t.rat_pct} of initial rat inspections found active signs (${rl}).`
+        : `${t.rat_pct} of initial rat inspections found active signs (${rl}).`;
     }
   }
 

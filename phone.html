@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Swipe Right on NYC (iPhone view)</title>
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; }
+  body { display: grid; place-items: center; background: #111; }
+  .phone { width: 414px; height: 892px; flex: none;
+    padding: 12px; box-sizing: border-box; background: #111; border-radius: 56px; box-shadow: 0 0 0 3px #3a3a44, 0 30px 80px rgba(0,0,0,.6); position: relative; }
+  .phone::before { content: ""; position: absolute; top: 20px; left: 50%; width: 112px; height: 32px; margin-left: -56px; background: #000; border-radius: 20px; z-index: 2; }
+  iframe { width: 390px; height: 868px; border: 0; border-radius: 44px; background: #1c1c1e; display: block; }
+</style>
+</head>
+<body>
+<div class="phone"><iframe id="app-frame" src="/?phone=1&v=1795832241" title="Swipe Right on NYC"></iframe></div>
+<script>
+  if (/[?&]demo\b/.test(location.search)) document.getElementById('app-frame').src += '&demo=1';
+  const phone = document.querySelector('.phone');
+  const fit = () => { phone.style.zoom = Math.min(1, (innerHeight - 24) / 892); };
+  addEventListener('resize', fit); fit();
+</script>
+</body>
+</html>

@@ -32,7 +32,7 @@
       "rent": {
         "label": "Zillow Observed Rent Index (ZORI)",
         "dataset": "zillow.com/research/data",
-        "note": "typical rent, all homes + multifamily (not 1BR); median across the area's ZIPs"
+        "note": "typical monthly rent across all rental types and sizes (houses, condos, apartments; no bedroom count); median across the area's ZIPs"
       },
       "air": {
         "label": "NYC Community Air Survey, PM2.5",
