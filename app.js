@@ -141,6 +141,11 @@
   const LEVELS = [[1, 'Meh'], [3, 'Nice'], [5, 'Must']];
   const levelOf = (v) => (v <= 2 ? 1 : v >= 5 ? 5 : 3);
 
+  const prioStep = (sub, next) => ({
+    title: 'What actually matters?', sub, next,
+    body: () => `<div class="prio">${ORDER.filter((f) => !(f === 'commute' && U.work === 'remote')).map((f) => `<div class="prow"><span>${esc(FACTORS[f].label)}</span><div class="seg" role="group" aria-label="${esc(FACTORS[f].label)}">${LEVELS.map(([v, t]) => `<button data-imp="${f}" data-v="${v}" aria-pressed="${levelOf(U.imp[f]) === v}">${t}</button>`).join('')}</div></div>`).join('')}</div>`,
+  });
+
   const QUICK = [
     {
       title: 'What\'s the rent situation?', sub: 'Typical rents across all 42 areas. Zillow\'s index, not a quote.',
@@ -154,6 +159,7 @@
       title: 'Saturday night, you\'re…', sub: 'Sets how loud you want your block.',
       body: () => `<div class="opts">${VIBE_OPTS.map((o, i) => `<button class="opt" data-vibe="${i}" aria-pressed="${U.vibe === i}"><b>${o[0]}</b><span>${o[1]}</span></button>`).join('')}</div>`,
     },
+    prioStep('One tap per row. Everything starts at Nice.', 'Find my matches'),
   ];
   const REFINE = [
     {
@@ -161,11 +167,7 @@
       body: () => `<input id="name" class="text-in" maxlength="20" autocomplete="given-name" placeholder="Pizza Rat" aria-label="Your name" value="${esc(U.name === 'Mystery Renter' ? '' : U.name)}">`,
       next: 'Next',
     },
-    {
-      title: 'What actually matters?', sub: 'One tap per row. This reshuffles your deck.',
-      body: () => `<div class="prio">${ORDER.filter((f) => !(f === 'commute' && U.work === 'remote')).map((f) => `<div class="prow"><span>${esc(FACTORS[f].label)}</span><div class="seg" role="group" aria-label="${esc(FACTORS[f].label)}">${LEVELS.map(([v, t]) => `<button data-imp="${f}" data-v="${v}" aria-pressed="${levelOf(U.imp[f]) === v}">${t}</button>`).join('')}</div></div>`).join('')}</div>`,
-      next: 'Reshuffle my deck',
-    },
+    prioStep('One tap per row. This reshuffles your deck.', 'Reshuffle my deck'),
   ];
 
   function showStep(f, i) {
@@ -174,11 +176,11 @@
     setTop({ back: true, right: `<span class="count">${i + 1}/${f.length}</span>` });
     screen(`
       <div class="progress" aria-hidden="true"><i style="width:${((i + 1) / f.length) * 100}%"></i></div>
-      <p class="kicker">${quick ? 'Three questions' : 'Refine'}</p>
+      <p class="kicker">${quick ? 'Four questions' : 'Edit'}</p>
       <h2 class="q-title">${s.title}</h2>
       <p class="q-sub">${s.sub}</p>
       ${s.body()}
-      ${quick ? '' : `<div class="q-actions"><button class="btn primary block" data-act="next">${s.next}</button></div>`}`);
+      ${s.next ? `<div class="q-actions"><button class="btn primary block" data-act="next">${s.next}</button></div>` : ''}`);
     const inp = $('#name'); if (inp) setTimeout(() => inp.focus(), 100);
   }
   function nextStep() {
@@ -268,7 +270,7 @@
       ${projectedHTML()}
       <div class="q-actions">
         <button class="btn primary block" data-act="${inDeck ? 'resume' : 'deck'}">${inDeck ? 'Back to swiping' : 'Start swiping'}</button>
-        <button class="btn ghost block" data-act="refine">Refine. Two more questions.</button>
+        <button class="btn ghost block" data-act="refine">Edit name and priorities</button>
         <button class="link" data-act="start">Start over</button>
       </div>`);
   }
