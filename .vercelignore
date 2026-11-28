@@ -1,0 +1,8 @@
+.env
+.env.*
+!.env.example
+server.py
+fetch_data.py
+__pycache__
+docs
+PRD.md

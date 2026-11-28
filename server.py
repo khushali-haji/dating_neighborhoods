@@ -5,7 +5,7 @@
 
 Python 3 standard library only.
 """
-import json, os, ssl, sys, urllib.request, urllib.error
+import json, os, ssl, sys, time, urllib.request, urllib.error
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
@@ -44,6 +44,11 @@ class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=ROOT, **kw)
 
+    def end_headers(self):
+        # dev server: always revalidate, so edits to app.js / style.css show up on a normal refresh
+        self.send_header('Cache-Control', 'no-cache')
+        super().end_headers()
+
     def _json(self, status, obj):
         body = json.dumps(obj).encode()
         self.send_response(status)
@@ -70,8 +75,7 @@ class Handler(SimpleHTTPRequestHandler):
                 'system_instruction': {'parts': [{'text': str(req['system'])[:12000]}]},
                 'contents': [{'role': 'model' if m['role'] == 'model' else 'user', 'parts': [{'text': str(m['text'])[:2000]}]}
                              for m in req['messages'][-20:]],
-                'generationConfig': {'temperature': 1.0, 'maxOutputTokens': 400,
-                                     'thinkingConfig': {'thinkingLevel': 'low'}},
+                'generationConfig': {'temperature': 1.0, 'maxOutputTokens': 1024},
             }
         except (KeyError, ValueError, TypeError):
             return self._json(400, {'error': 'Bad request'})
@@ -80,8 +84,15 @@ class Handler(SimpleHTTPRequestHandler):
             data=json.dumps(payload).encode(),
             headers={'Content-Type': 'application/json', 'x-goog-api-key': key})
         try:
-            with urllib.request.urlopen(r, timeout=30, context=SSL_CTX) as resp:
-                data = json.load(resp)
+            for attempt in range(3):     # Gemini sometimes answers 503/429 under load; a retry usually clears it
+                try:
+                    with urllib.request.urlopen(r, timeout=30, context=SSL_CTX) as resp:
+                        data = json.load(resp)
+                    break
+                except urllib.error.HTTPError as e:
+                    if e.code not in (429, 503) or attempt == 2:
+                        raise
+                    time.sleep(1.5 * (attempt + 1))
             text = ''.join(p.get('text', '') for p in data['candidates'][0]['content']['parts']).strip()
             self._json(200, {'text': text or '...'})
         except urllib.error.HTTPError as e:

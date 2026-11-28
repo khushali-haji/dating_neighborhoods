@@ -1,23 +1,44 @@
 // UI: screens, onboarding, swipe deck, match / rejection / "are you sure" moments.
 // Scoring and copy live in logic.js and data/. Art lives in art.js.
+// Look: subway signage. Black, white, one yellow. Borough bullets in MTA line colors. No emoji.
 (function () {
   'use strict';
   const L = window.NYC, ART = window.NYC_ART;
-  const { META, HOODS, BY, N, PROF, FACTORS, ORDER, IMP_LABEL } = L;
+  const { META, HOODS, BY, N, PROF, FACTORS, ORDER } = L;
   const PHOTOS = window.PHOTOS || {};
 
   const $ = (s, r = document) => r.querySelector(s);
   const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
   const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+  const noEmoji = (s) => String(s).replace(/\p{Extended_Pictographic}️?/gu, '').replace(/ {2,}/g, ' ').trim();
 
   const app = $('#app'), stage = $('#stage'), topbar = $('#top'), topRight = $('#top-right'), btnBack = $('#btn-back');
   const sheetWrap = $('#sheet-wrap'), sheet = $('#sheet'), pop = $('#pop'), toastEl = $('#toast');
 
-  $('#foot-text').innerHTML = `Data: NYC Open Data, pulled ${META.data_pulled_at} · Never broker sponsored.<br><span class="foot-sub">Rent: Zillow · Commute: MTA GTFS (estimated)</span>`;
+  // ------------------------------------------------------------------ icons (stroke SVG, no glyph fonts)
+  const ICON = {
+    x: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+    check: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 12.5l5 5 10-11"/></svg>',
+    back: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>',
+    arrow: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>',
+    out: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 16L16 8M9 8h7v7"/></svg>',
+    up: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg>',
+  };
+
+  // ------------------------------------------------------------------ boroughs as subway bullets
+  const BORO = {
+    Manhattan: ['MN', '#0039a6'], Brooklyn: ['BK', '#ff6319'], Queens: ['QN', '#b933ad'],
+    Bronx: ['BX', '#00933c'], 'Staten Island': ['SI', '#6cbe45'],
+  };
+  const bullet = (b, cls = '') => { const [t, c] = BORO[b] || ['NY', '#808183']; return `<span class="bullet ${cls}" style="background:${c}" aria-label="${esc(b)}">${t}</span>`; };
+
+  const LINE_COLOR = { 1: '#ee352e', 2: '#ee352e', 3: '#ee352e', 4: '#00933c', 5: '#00933c', 6: '#00933c', '6X': '#00933c', 7: '#b933ad', '7X': '#b933ad', A: '#0039a6', C: '#0039a6', E: '#0039a6', B: '#ff6319', D: '#ff6319', F: '#ff6319', M: '#ff6319', G: '#6cbe45', J: '#996633', Z: '#996633', L: '#a7a9ac', N: '#fccc0a', Q: '#fccc0a', R: '#fccc0a', W: '#fccc0a', S: '#808183', SIR: '#0039a6' };
+  const lineDot = (l) => `<span class="line${['N', 'Q', 'R', 'W'].includes(l) ? ' dark' : ''}" style="background:${LINE_COLOR[l] || '#777'}">${esc(l === 'SIR' ? 'SI' : l.replace('X', ''))}</span>`;
+  const linesRow = (h, max = 5) => (h.lines.length ? h.lines.slice(0, max).map(lineDot).join('') + (h.lines.length > max ? `<span class="more">+${h.lines.length - max}</span>` : '') : '');
 
   // ------------------------------------------------------------------ state
-  const KEY = 'swiperight-nyc.profile.v1';
+  const KEY = 'swiperight-nyc.profile.v1', HINT_KEY = 'swiperight-nyc.hinted';
   const defaults = () => ({
     name: '', vibe: 2, budget: 'mid', work: '306',
     imp: { rent: 3, commute: 3, transit: 3, safety: 3, green: 3, food: 3, density: 3, air: 3, rats: 3 },
@@ -25,281 +46,280 @@
   let U = defaults();
   try { const saved = JSON.parse(localStorage.getItem(KEY) || 'null'); if (saved && saved.imp) U = Object.assign(defaults(), saved); } catch (e) { /* private mode */ }
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(U)); } catch (e) { /* ignore */ } };
+  let hinted = false;
+  try { hinted = localStorage.getItem(HINT_KEY) === '1'; } catch (e) { /* ignore */ }
+  const markHinted = () => { if (hinted) return; hinted = true; try { localStorage.setItem(HINT_KEY, '1'); } catch (e) { /* ignore */ } };
 
   let S = null;            // swipe session
   let sheetMode = null;    // what the open sheet is for
-  let step = 0;
+  let sheetStash = null;   // sheet under the data-sources sheet, restored on close
+  let view = 'welcome';
+  let flow = null, step = 0;   // onboarding: flow is QUICK or REFINE
 
   // ------------------------------------------------------------------ helpers
+  const meBtn = () => `<button class="me-btn" data-act="me" aria-label="Your profile">${avatarSVG(U.name)}</button>`;
   function setTop(opts) {
     if (!opts) { topbar.hidden = true; return; }
     topbar.hidden = false;
     btnBack.style.visibility = opts.back ? 'visible' : 'hidden';
     topRight.innerHTML = opts.right || '';
   }
-  function toast(msg) {
-    toastEl.textContent = msg; toastEl.hidden = false;
-    clearTimeout(toast.t); toast.t = setTimeout(() => (toastEl.hidden = true), 1800);
+  function toast(msg, undo = false) {
+    toastEl.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button data-act="undo">Undo</button>' : ''}`;
+    toastEl.hidden = false;
+    clearTimeout(toast.t); toast.t = setTimeout(() => (toastEl.hidden = true), undo ? 4000 : 1800);
   }
+  const hideToast = () => { clearTimeout(toast.t); toastEl.hidden = true; };
   const tabbar = $('#tabs');
   function setTabs(active) {
     tabbar.hidden = !active;
     $$('[data-tab]', tabbar).forEach((b) => b.setAttribute('aria-current', String(b.dataset.tab === active)));
   }
   function screen(html, cls = '') {
-    setTabs(null);
+    setTabs(null); hideToast();
     stage.innerHTML = `<section class="screen ${cls}">${html}</section>`;
     stage.firstElementChild.scrollTop = 0;
   }
-  // slides on a card: real photos when we have them (data/photos.js), else our illustrations; the stat poster is always last
+  // slides on a card: real photos (data/photos.js), else the illustration; the stat poster is always last
   const mediaList = (code) => {
     const real = PHOTOS[code] || [];
-    return real.length ? real.map((img) => ({ img })).concat([{ poster: 1 }]) : [{ scene: 1 }, { emoji: 1 }, { poster: 1 }];
+    return real.length ? real.map((img) => ({ img })).concat([{ poster: 1 }]) : [{ scene: 1 }, { poster: 1 }];
   };
   const photo = (code, i) => {
     const p = PROF[code], m = mediaList(code)[i] || mediaList(code)[0];
     if (m.img) return `<img src="${esc(m.img.src)}" alt="${esc(p.d)}" draggable="false">`;
     if (m.scene) return ART.sceneSVG(code, p);
-    if (m.emoji) return ART.emojiSVG(code, p);
     return ART.posterSVG(code, p, L.poster(BY[code]));
   };
-  const pct = (n) => `${Math.round(n)}%`;
-  const lines = (h) => (h.lines.length ? h.lines.join(' ') : 'none');
-
-  function confetti() {
-    const wrap = document.createElement('div'); wrap.className = 'confetti';
-    const bits = ['💚', '✨', '🏠', '💛', '🎉'];
-    for (let i = 0; i < 26; i++) {
-      const s = document.createElement('span');
-      s.textContent = bits[i % bits.length];
-      s.style.left = Math.random() * 100 + '%'; s.style.animationDelay = Math.random() * 0.6 + 's'; s.style.fontSize = 16 + Math.random() * 18 + 'px';
-      wrap.appendChild(s);
-    }
-    app.appendChild(wrap); setTimeout(() => wrap.remove(), 3000);
+  const thumb = (code) => { const ph = (PHOTOS[code] || [])[0]; return ph ? `<img src="${esc(ph.src)}" alt="">` : ART.sceneSVG(code, PROF[code]); };
+  const workShort = (c) => String(META.work_areas[c] || '').split(' & ')[0];
+  const rentShort = (h) => (h.rent_typical == null ? 'Rent n/a' : '$' + (h.rent_typical / 1000).toFixed(1) + 'k');
+  function commuteShort(h) {
+    if (U.work === 'remote') return `${h.stations} station${h.stations === 1 ? '' : 's'}`;
+    if (h.code === U.work) return 'You work here';
+    const m = h.commute_min[U.work];
+    return m == null ? 'No subway to work' : `${m} min to ${workShort(U.work)}`;
   }
 
   // ------------------------------------------------------------------ welcome
   function showWelcome() {
-    S = null; setTop(null);
+    S = null; view = 'welcome'; setTop(null);
     const hasSaved = !!U.name;
-    const names = Object.keys(PROF).map((c) => esc(PROF[c].d)).join('<i>◆</i>');
-    const fan = (code, cls, stamp) => `<div class="fcard ${cls}"><div class="fmedia">${photo(code, 0)}</div><span class="fname">${esc(PROF[code].d)}</span>${stamp ? `<span class="fstamp ${stamp[0]}">${stamp[1]}</span>` : ''}</div>`;
+    const names = Object.keys(PROF).map((c) => esc(PROF[c].d)).join('<i>/</i>');
+    const fan = (code, cls, stamp) => `<div class="fcard ${cls}"><div class="fmedia">${photo(code, 0)}</div>${stamp ? `<span class="fstamp ${stamp[0]}">${stamp[1]}</span>` : ''}</div>`;
     screen(`
-      <div class="ticker" aria-hidden="true"><div>${names}<i>◆</i>${names}<i>◆</i></div></div>
-      <div class="hero welcome">
+      <div class="ticker" aria-hidden="true"><div>${names}<i>/</i>${names}<i>/</i></div></div>
+      <div class="welcome">
         <div class="fan" aria-hidden="true">${fan('202', 'l', ['nope', 'NOPE'])}${fan('402', 'r', ['like', 'LIKE'])}${fan('211', 'c', null)}</div>
-        <div class="eyebrow"><span></span>Civic Compatibility Deck<span></span></div>
-        <h1>Swipe right<br>on NYC</h1>
-        <p>42 neighborhoods, one dating profile each. Funny, flirty, and backed by real NYC Open Data.</p>
-        <div class="datastrip" aria-label="Real data"><div><b>Rats</b><small>inspections</small></div><div><b>Air</b><small>PM2.5</small></div><div><b>Commutes</b><small>MTA</small></div><div><b>Rent</b><small>Zillow</small></div></div>
-        <div class="actions-col">
-          <button class="btn block" data-act="start">${hasSaved ? 'Edit my profile' : 'Create my profile'}</button>
-          ${hasSaved ? `<button class="btn ghost block" data-act="quick">Skip ahead as ${esc(U.name)}</button>` : ''}
+        <div class="w-copy">
+          <p class="eyebrow">The neighborhood dating app</p>
+          <h1>Swipe Right<br>on NYC.</h1>
+          <p class="sub">42 neighborhoods. Real city data. They swipe back.</p>
         </div>
-        <p class="note">Takes about a minute<br>No account · No tracking · Nothing leaves your phone</p>
-      </div>`);
+        <div class="actions-col">
+          <button class="btn primary block" data-act="${hasSaved ? 'quick' : 'start'}">${hasSaved ? `Continue as ${esc(U.name)}` : 'Start swiping'}</button>
+          ${hasSaved ? '<button class="btn ghost block" data-act="start">Start over</button>' : ''}
+          <button class="link" data-act="sources">Where the data comes from</button>
+        </div>
+      </div>`, 'welcome-screen');
   }
 
   // ------------------------------------------------------------------ onboarding
+  // Quick flow: three taps to the first card. Refine: two optional screens (name, priorities).
   const VIBE_OPTS = [
-    ['🛋️', 'Couch, quiet, door locked', 'Sleep is my hobby.'],
-    ['🌳', 'A park and an early dinner', 'Home by sunset, thank you.'],
-    ['🍷', 'Dinner out, home by 11', 'A little action, mostly comfort.'],
-    ['🎶', 'Live music, late dinner', 'I like my street awake.'],
-    ['🔥', 'Out until sunrise', 'Quiet is for other people.'],
+    ['On the couch. Door locked.', 'Sleep is a hobby.'],
+    ['In a park. Home by sunset.', 'Early dinner, earlier bed.'],
+    ['At dinner. Home by 11.', 'A little noise, mostly comfort.'],
+    ['At a show. Out late.', 'The street should be awake.'],
+    ['Out until the sun is up.', 'Quiet is for other people.'],
   ];
   const BUDGET_OPTS = {
-    low: ['🪙', 'Scrappy', 'I\'ll trade space and finishes for savings.'],
-    mid: ['🏷️', 'Comfortable', 'A fair price for a fair neighborhood.'],
-    high: ['💎', 'Treat-yourself', 'Rent is a love language.'],
+    low: ['Scrappy', 'Space is a luxury. So is a door.'],
+    mid: ['Comfortable', 'Fair rent for a fair block.'],
+    high: ['Treat yourself', 'Rent is a love language.'],
   };
-  const NUM = {}; ORDER.forEach((f, i) => { NUM[f] = i + 1; });
-  const SRC_TAG = { rent: 'Zillow ZORI', commute: 'MTA GTFS', transit: 'MTA Stop Density', safety: 'NYPD CompStat', green: 'NYC Parks', food: 'DOHMH Restaurant Reg', density: 'Census ZCTA', air: 'DOHMH Community Air', rats: 'DOHMH Rodent Index' };
+  const LEVELS = [[1, 'Meh'], [3, 'Nice'], [5, 'Must']];
+  const levelOf = (v) => (v <= 2 ? 1 : v >= 5 ? 5 : 3);
 
-  function scale(key, label, hint) {
-    const v = U.imp[key];
-    return `<div class="field" data-scale="${key}">
-      <div class="field-label"><span class="q-l"><span class="num">${NUM[key]}</span>${label}</span><small class="src-pill">${SRC_TAG[key] || ''}</small></div>
-      <div class="scale" role="group" aria-label="${esc(label)}">${[1, 2, 3, 4, 5].map((n) => `<button data-imp="${key}" data-v="${n}" aria-pressed="${v === n}" aria-label="${n} of 5">${n}</button>`).join('')}</div>
-      <div class=\"scale-cap\"><span>Whatever</span><span>Dealbreaker</span></div>
-      <div class="scale-say" aria-live="polite">${IMP_LABEL[v - 1]}${hint ? ' · ' + hint : ''}</div>
-    </div>`;
-  }
-
-  const STEPS = [
+  const QUICK = [
     {
-      kicker: 'Hi there', title: 'What should neighborhoods call you?', sub: 'A first name or a flirty alias. They\'re judgy, but they\'ll cope.',
-      body: () => `<div class="field"><label class="field-label" for="name">Your name</label><input id="name" class="text-in" maxlength="20" autocomplete="given-name" placeholder="e.g. Sam" value="${esc(U.name)}"></div>`,
-      valid: () => true, // default: "Mystery Renter"
+      title: 'What\'s the rent situation?', sub: 'Typical rents across all 42 areas. Zillow\'s index, not a quote.',
+      body: () => `<div class="opts">${Object.entries(BUDGET_OPTS).map(([k, o]) => `<button class="opt" data-budget="${k}" aria-pressed="${U.budget === k}"><b>${o[0]}</b><span>${o[1]}</span></button>`).join('')}</div>`,
     },
     {
-      kicker: 'The vibe', title: 'Pick your ideal Saturday night.', sub: 'This sets how packed and buzzing you want your street to be.',
-      body: () => `<div class="opts" role="group" aria-label="Saturday night">${VIBE_OPTS.map((o, i) => `<button class="opt" data-vibe="${i}" aria-pressed="${U.vibe === i}"><span class="em">${o[0]}</span><div><b>${o[1]}</b><span>${o[2]}</span></div></button>`).join('')}</div>
-        ${scale('density', 'How much does the crowd level matter?')}
-        ${scale('food', 'How much do restaurants and bars nearby matter?')}`,
+      title: 'Where do you work?', sub: 'We time the subway ride. Buses and ferries don\'t count.',
+      body: () => `<div class="opts">${Object.entries(META.work_areas).map(([c, n]) => `<button class="opt slim" data-work="${c}" aria-pressed="${U.work === c}"><b>${esc(n)}</b></button>`).join('')}<button class="opt slim" data-work="remote" aria-pressed="${U.work === 'remote'}"><b>From home</b><span>The commute is a hallway.</span></button></div>`,
     },
     {
-      kicker: 'The money talk', title: 'What\'s your rent energy?', sub: 'We compare typical rents across all 42 areas (Zillow\'s rent index, not a quote and not just 1BRs).',
-      body: () => `<div class="opts" role="group" aria-label="Budget">${Object.entries(BUDGET_OPTS).map(([k, o]) => `<button class="opt" data-budget="${k}" aria-pressed="${U.budget === k}"><span class="em">${o[0]}</span><div><b>${o[1]}</b><span>${o[2]}</span></div></button>`).join('')}</div>
-        ${scale('rent', 'How much does affordability matter?')}`,
+      title: 'Saturday night, you\'re…', sub: 'Sets how loud you want your block.',
+      body: () => `<div class="opts">${VIBE_OPTS.map((o, i) => `<button class="opt" data-vibe="${i}" aria-pressed="${U.vibe === i}"><b>${o[0]}</b><span>${o[1]}</span></button>`).join('')}</div>`,
+    },
+  ];
+  const REFINE = [
+    {
+      title: 'What should they call you?', sub: 'First name or an alias. Neighborhoods are judgy, not nosy.',
+      body: () => `<input id="name" class="text-in" maxlength="20" autocomplete="given-name" placeholder="Pizza Rat" aria-label="Your name" value="${esc(U.name === 'Mystery Renter' ? '' : U.name)}">`,
+      next: 'Next',
     },
     {
-      kicker: 'Getting around', title: 'Where do you work?', sub: 'We estimate subway time from each area to your work area. Pick the closest one.',
-      body: () => `<div class="field"><div class="field-label"><span>Work area</span></div><div class="chips" role="group" aria-label="Work area">${Object.entries(META.work_areas).map(([c, n]) => `<button class="chip-btn" data-work="${c}" aria-pressed="${U.work === c}">${esc(n)}</button>`).join('')}<button class="chip-btn" data-work="remote" aria-pressed="${U.work === 'remote'}">WFH / Anywhere in NYC</button></div></div>
-        <div id="commute-scale">${U.work === 'remote' ? '<p class="note">Commute is off, since you work from home.</p>' : scale('commute', 'How much does a short commute matter?')}</div>
-        ${scale('transit', 'How much does having subway stations nearby matter?')}`,
-    },
-    {
-      kicker: 'Safe and green', title: 'Streets and trees.', sub: 'Safety uses felony complaint rates per resident. Green space is park acres per resident.',
-      body: () => `${scale('safety', 'How much does safety matter?')}${scale('green', 'How much does green space matter?')}
-        <p class="note">Rates divide by residents, so business districts with few residents can look worse than they feel.</p>`,
-    },
-    {
-      kicker: 'Last one', title: 'The unsexy stuff.', sub: 'The part landlords never mention.',
-      body: () => `${scale('air', 'How much does clean air matter?', 'PM2.5')}${scale('rats', 'How much does rat activity matter?', 'inspections')}`,
+      title: 'What actually matters?', sub: 'One tap per row. This reshuffles your deck.',
+      body: () => `<div class="prio">${ORDER.filter((f) => !(f === 'commute' && U.work === 'remote')).map((f) => `<div class="prow"><span>${esc(FACTORS[f].label)}</span><div class="seg" role="group" aria-label="${esc(FACTORS[f].label)}">${LEVELS.map(([v, t]) => `<button data-imp="${f}" data-v="${v}" aria-pressed="${levelOf(U.imp[f]) === v}">${t}</button>`).join('')}</div></div>`).join('')}</div>`,
+      next: 'Reshuffle my deck',
     },
   ];
 
-  function showStep(i) {
-    step = i; S = null;
-    const s = STEPS[i];
-    setTop({ back: true, right: `<span class="pill">${i + 1}/${STEPS.length}</span>` });
+  function showStep(f, i) {
+    flow = f; step = i; S = f === REFINE ? S : null; view = 'step';
+    const s = f[i], quick = f === QUICK;
+    setTop({ back: true, right: `<span class="count">${i + 1}/${f.length}</span>` });
     screen(`
-      <div class="progress" aria-hidden="true" style="padding:0 0 10px">${STEPS.map((_, k) => `<i class="${k < i ? 'done' : k === i ? 'cur' : ''}"></i>`).join('')}</div>
-      <div class="q-kicker">${s.kicker}</div>
+      <div class="progress" aria-hidden="true"><i style="width:${((i + 1) / f.length) * 100}%"></i></div>
+      <p class="kicker">${quick ? 'Three questions' : 'Refine'}</p>
       <h2 class="q-title">${s.title}</h2>
       <p class="q-sub">${s.sub}</p>
       ${s.body()}
-      <div class="q-actions"><button class="btn block" data-act="next">${i === STEPS.length - 1 ? 'Build my profile' : 'Next →'}</button></div>`);
+      ${quick ? '' : `<div class="q-actions"><button class="btn primary block" data-act="next">${s.next}</button></div>`}`);
     const inp = $('#name'); if (inp) setTimeout(() => inp.focus(), 100);
   }
-
-  function setImp(key, v) {
-    U.imp[key] = v;
-    const box = $(`[data-scale="${key}"]`);
-    if (!box) return;
-    $$('button', box).forEach((b) => b.setAttribute('aria-pressed', String(Number(b.dataset.v) === v)));
-    const say = $('.scale-say', box); say.textContent = say.textContent.replace(/^[^·]+/, IMP_LABEL[v - 1] + (say.textContent.includes('·') ? ' ' : ''));
+  function nextStep() {
+    if (flow === REFINE && step === 0) { const v = $('#name').value.trim(); U.name = v || 'Mystery Renter'; }
+    save();
+    if (step + 1 < flow.length) return showStep(flow, step + 1);
+    return showLoading();
+  }
+  // quick-flow answers advance on tap, with a beat so the selection registers
+  async function pickAndGo(apply, btn) {
+    apply();
+    $$('[aria-pressed]', btn.parentElement).forEach((b) => b.setAttribute('aria-pressed', String(b === btn)));
+    if (flow !== QUICK) return;
+    const at = step; await wait(220);
+    if (view === 'step' && flow === QUICK && step === at) nextStep();
   }
 
-  // ------------------------------------------------------------------ loading + preview
+  // ------------------------------------------------------------------ loading
   async function showLoading() {
     U.name = (U.name || '').trim() || 'Mystery Renter';
-    save(); setTop(null);
-    const msgs = ['Reading a year of rat inspections', 'Checking the air quality data', 'Counting 20,000 restaurants', 'Riding every subway line', 'Asking landlords for comment (they ghosted)'];
-    screen(`<div class="loading"><h2 class="q-title">Matchmaking for ${esc(U.name)}…</h2><div class="checks">${msgs.map((m, i) => `<div style="animation-delay:${i * 0.45}s">✅ ${m}</div>`).join('')}</div></div>`);
+    save(); setTop(null); view = 'loading'; S = null;
+    const msgs = ['Reading a year of rat inspections', 'Checking the air', 'Counting 20,000 restaurants', 'Riding every subway line', 'Asking landlords for comment. No reply.'];
+    screen(`<div class="loading"><h2 class="q-title">Matchmaking for ${esc(U.name)}.</h2><div class="checks">${msgs.map((m, i) => `<div style="animation-delay:${i * 0.45}s"><svg class="tick" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="9"/><path d="M5.8 10.4l2.9 2.9 5.5-6"/></svg><span>${m}</span></div>`).join('')}</div></div>`);
     await wait(msgs.length * 450 + 500);
-    showPreview();
+    if (view === 'loading') startDeck();
   }
 
+  // ------------------------------------------------------------------ your profile
   function listFactors(pred) {
     return ORDER.filter((f) => !(f === 'commute' && U.work === 'remote') && pred(U.imp[f])).sort((a, b) => U.imp[b] - U.imp[a]);
   }
-  const tagsFor = (fs, cls) => (fs.length ? fs.map((f) => `<span class="tag ${cls}">${FACTORS[f].emoji} ${FACTORS[f].label}</span>`).join('') : '<span class="tag">Nothing. So chill.</span>');
+  const tagsFor = (fs) => (fs.length ? fs.map((f) => `<span class="tag">${esc(FACTORS[f].label)}</span>`).join('') : '<span class="tag muted">Nothing. Very chill.</span>');
 
-  const BORO_COLOR = { Brooklyn: '#f2b632', Queens: '#b3203a', Manhattan: '#2fb26f', Bronx: '#6c63f5', 'Staten Island': '#8c8a83' };
-  let pendingDeck = null;
   function projectedHTML() {
-    pendingDeck = L.buildDeck(U);
-    const n = pendingDeck.deck.length, counts = {};
-    pendingDeck.deck.forEach((c) => { counts[BY[c].borough] = (counts[BY[c].borough] || 0) + 1; });
+    const { deck } = L.buildDeck(U), n = deck.length, counts = {};
+    deck.forEach((c) => { counts[BY[c].borough] = (counts[BY[c].borough] || 0) + 1; });
     const rows = Object.entries(counts).sort((a, b) => b[1] - a[1]);
-    return `<div class="proj"><div class="proj-h"><span>PROJECTED DECK CANDIDATES</span><b>${n} Neighborhoods</b></div>
-      <div class="proj-bar">${rows.map(([b, c]) => `<i style="flex:${c};background:${BORO_COLOR[b] || '#999'}"></i>`).join('')}</div>
-      <div class="proj-l">${rows.map(([b, c]) => `<span><i style="background:${BORO_COLOR[b] || '#999'}"></i>${esc(b)} (${Math.round(100 * c / n)}%)</span>`).join('')}</div></div>`;
+    return `<div class="proj"><p class="kicker">Your deck, by borough</p>
+      <div class="proj-bar">${rows.map(([b, c]) => `<i style="flex:${c};background:${(BORO[b] || [])[1] || '#777'}"></i>`).join('')}</div>
+      <div class="proj-l">${rows.map(([b, c]) => `<span>${bullet(b, 'sm')}${Math.round(100 * c / n)}%</span>`).join('')}</div></div>`;
   }
 
-  // friendly placeholder avatar, varied by name, for where a photo of the user would go
+  // hand-drawn, monochrome doodle avatar; the wobble comes from an SVG displacement filter. Varies by name.
   function avatarSVG(name) {
-    let h = 7; for (const ch of String(name || '?')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    const pick = (arr, k) => arr[Math.floor(h / k) % arr.length];
-    const skin = pick(['#f4cfb0', '#e3a981', '#c98a5e', '#8d5a3b', '#f1c9a5'], 1), hair = pick(['#2b2118', '#6b4226', '#b5762f', '#1a1a1f', '#8a8a92'], 5);
-    const shirt = pick(['#2f7a4d', '#b3203a', '#3b5bdb', '#f2b632', '#6c63f5'], 25), bg = pick(['#fbf1d9', '#e8f6ee', '#fbebee', '#e7eafc'], 125), style = Math.floor(h / 625) % 3;
-    const back = style === 1 ? `<path d="M27 46 Q25 14 50 14 Q75 14 73 46 L76 76 L24 76z" fill="${hair}"/>` : '';
-    const front = style === 2
-      ? `<circle cx="50" cy="13" r="8" fill="${hair}"/><path d="M30 42 Q30 20 50 20 Q70 20 70 42 Q62 30 50 30 Q38 30 30 42z" fill="${hair}"/>`
-      : `<path d="M30 42 Q30 18 50 18 Q70 18 70 42 Q62 29 50 29 Q38 29 30 42z" fill="${hair}"/>`;
-    return `<svg class="avatar" viewBox="0 0 100 100" role="img" aria-label="Your avatar"><circle cx="50" cy="50" r="50" fill="${bg}"/><g clip-path="url(#av)"><clipPath id="av"><circle cx="50" cy="50" r="50"/></clipPath>${back}<path d="M10 104 Q10 72 50 70 Q90 72 90 104z" fill="${shirt}"/><rect x="43" y="56" width="14" height="16" rx="6" fill="${skin}"/><circle cx="50" cy="44" r="19" fill="${skin}"/>${front}<circle cx="43" cy="45" r="2" fill="#2b2118"/><circle cx="57" cy="45" r="2" fill="#2b2118"/><path d="M44 53 Q50 58 56 53" fill="none" stroke="#2b2118" stroke-width="2" stroke-linecap="round"/><circle cx="38" cy="51" r="3" fill="#e57a7a" opacity=".25"/><circle cx="62" cy="51" r="3" fill="#e57a7a" opacity=".25"/></g></svg>`;
+    const nm = String(name || '').trim().toLowerCase(), mystery = !nm || nm === 'mystery renter';
+    let h = 7; for (const ch of nm) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    const style = h % 3, glasses = !mystery && (h >> 3) % 3 === 0;
+    const hair = [
+      '<path d="M31 44 Q29 20 50 19 Q71 20 69 44 M33 38 Q50 27 67 38 M38 26 q3 5 1 9 M47 22 q2 5 0 9 M57 23 q-1 5 1 9"/>',
+      '<path d="M30 48 Q26 16 50 16 Q74 16 70 48 M30 48 L28 72 M70 48 L72 72 M34 36 Q50 24 66 36 M40 22 q2 6 0 12 M52 18 q2 6 0 12"/>',
+      '<path d="M32 42 Q32 24 50 24 Q68 24 68 42 M44 24 q-4 -9 6 -10 q10 1 6 10 M36 34 Q50 26 64 34"/>',
+    ][style];
+    const hat = '<path d="M26 34 Q50 40 74 34 M34 34 L36 18 Q50 12 64 18 L66 34 M35 27 Q50 31 65 27 M70 20 q8 -10 14 -2"/>';
+    const shades = '<path d="M33 45 h14 v7 q-7 4 -14 0z M53 45 h14 v7 q-7 4 -14 0z M47 47 h6" fill="currentColor"/>';
+    const eyes = glasses ? '<circle cx="41" cy="48" r="6"/><circle cx="59" cy="48" r="6"/><path d="M47 48 h6"/><circle cx="41" cy="48" r="1" fill="currentColor"/><circle cx="59" cy="48" r="1" fill="currentColor"/>' : '<circle cx="42" cy="48" r="1.6" fill="currentColor"/><circle cx="58" cy="48" r="1.6" fill="currentColor"/>';
+    const q = '<path d="M80 22 q-6 -9 2 -11 q9 -1 8 6 q-1 4 -5 6 M84 31 v1" stroke-width="2.2"/>';
+    return `<svg class="avatar" viewBox="0 0 100 100" role="img" aria-label="Your avatar"><defs><filter id="wob" x="-5%" y="-5%" width="110%" height="110%"><feTurbulence type="fractalNoise" baseFrequency=".035" numOctaves="2" seed="${h % 40}"/><feDisplacementMap in="SourceGraphic" scale="2.6"/></filter></defs>
+      <g filter="url(#wob)" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 100 Q14 72 50 70 Q86 72 88 100"/><path d="M40 70 Q50 80 60 70 M20 90 l8 -6 M26 96 l8 -6 M70 84 l8 6 M74 90 l8 6" stroke-width="1.4"/>
+        <path d="M44 62 v9 M56 62 v9"/>
+        <path d="M31 46 Q30 66 50 68 Q70 66 69 46 Q70 24 50 24 Q30 24 31 46"/>
+        ${mystery ? hat : hair}${mystery ? shades : eyes}
+        <path d="M44 58 Q50 63 56 58"/><path d="M50 50 q-2 5 1 6" stroke-width="1.4"/>
+        ${mystery ? q : ''}
+      </g></svg>`;
   }
 
-  function showPreview() {
-    S = null; setTop({ back: true });
+  function showMe() {
+    view = 'me'; closeSheet();
+    setTop({ back: true });
     const must = listFactors((v) => v >= 4), chill = listFactors((v) => v <= 2), dealb = listFactors((v) => v === 5);
+    const inDeck = S && S.idx < S.deck.length;
     screen(`
-      <div class="q-kicker">Looking good</div>
-      <h2 class="q-title">Here\'s your profile.</h2>
-      <p class="q-sub">This is what neighborhoods see before they decide whether you\'re their type.</p>
-      <div class="live-banner">✔ Live Profile: 9/9 preferences ready to calibrate</div>
+      <p class="kicker">Your profile</p>
+      <h2 class="q-title">What they see.</h2>
       <article class="me-card">
-        <div class="me-photo" aria-hidden="true">${avatarSVG(U.name)}<b>${esc(U.name)}</b></div>
-        <div class="me-body">
-          <div class="prompt"><small>My ideal Saturday night</small><p>${esc(VIBE_OPTS[U.vibe][1])}</p></div>
-          <div class="prompt"><small>My rent energy</small><p>${BUDGET_OPTS[U.budget][1]}</p></div>
-          <div class="prompt"><small>I commute to</small><p>${U.work === 'remote' ? 'Nowhere. I work in pajamas.' : esc(META.work_areas[U.work])}</p></div>
-          <div><small class="field-label" style="margin-bottom:6px">Must-haves</small><div class="tagrow">${tagsFor(must, 'green')}</div></div>
-          <div><small class="field-label" style="margin-bottom:6px">Dealbreakers</small><div class="tagrow">${tagsFor(dealb, 'red')}</div></div>
-          <div><small class="field-label" style="margin-bottom:6px">Chill about</small><div class="tagrow">${tagsFor(chill, '')}</div></div>
-        </div>
+        <div class="me-photo" aria-hidden="true">${avatarSVG(U.name)}<b>${esc(U.name || 'Mystery Renter')}</b></div>
+        <dl class="me-body">
+          <div><dt>Saturday night</dt><dd>${esc(VIBE_OPTS[U.vibe][0])}</dd></div>
+          <div><dt>Rent</dt><dd>${esc(BUDGET_OPTS[U.budget][0])}</dd></div>
+          <div><dt>Commute</dt><dd>${U.work === 'remote' ? 'None. Works from home.' : esc(META.work_areas[U.work])}</dd></div>
+          <div><dt>Must-haves</dt><dd class="tagrow">${tagsFor(must)}</dd></div>
+          <div><dt>Dealbreakers</dt><dd class="tagrow">${tagsFor(dealb)}</dd></div>
+          <div><dt>Doesn't care about</dt><dd class="tagrow">${tagsFor(chill)}</dd></div>
+        </dl>
       </article>
       ${projectedHTML()}
-      <div class="q-actions" style="margin-top:0"><button class="cta" data-act="deck">Calculate Match &amp; Start Swiping →</button><button class="btn alt block" data-act="edit">Edit my answers</button></div>
-      <p class="p-foot">Weights lock directly into your ${pendingDeck.deck.length}-neighborhood swipe deck. Powered by NYC Open Data.</p>`);
+      <div class="q-actions">
+        <button class="btn primary block" data-act="${inDeck ? 'resume' : 'deck'}">${inDeck ? 'Back to swiping' : 'Start swiping'}</button>
+        <button class="btn ghost block" data-act="refine">Refine. Two more questions.</button>
+        <button class="link" data-act="start">Start over</button>
+      </div>`);
   }
 
   // ------------------------------------------------------------------ deck
+  // ?demo=1 for screen recordings: swiping right on the first six cards gives no, no, match, no, match, match
+  const DEMO = /[?&]demo\b/.test(location.search);
+  function scriptedOpening(deck, scores) {
+    const all = Object.keys(scores).sort((x, y) => scores[y].total - scores[x].total);
+    const yes = all.filter((c) => scores[c].total >= L.MATCH_AT), no = all.filter((c) => scores[c].total < L.MATCH_AT);
+    if (yes.length < 3 || no.length < 3) return;
+    const open = [no[0], no[1], yes[0], no[2], yes[1], yes[2]];   // near misses and best fits, so it reads well on camera
+    deck.splice(0, deck.length, ...open, ...deck.filter((c) => !open.includes(c)));
+  }
+
   function startDeck() {
-    const { deck, scores } = pendingDeck || L.buildDeck(U);
-    pendingDeck = null;
-    S = { deck, scores, idx: 0, supers: L.SUPERS, results: {}, reconsidered: new Set(), busy: false, photo: {} };
+    const { deck, scores } = L.buildDeck(U);
+    if (DEMO) scriptedOpening(deck, scores);
+    S = { deck, scores, idx: 0, results: {}, reconsidered: new Set(), busy: false, photo: {} };
     renderDeck();
   }
 
-  function topFactorsFor(code, k = 4) {
-    const sc = S.scores[code].parts;
-    return ORDER.filter((f) => L.weightOf(f, U) > 0 && sc[f] != null)
-      .sort((a, b) => L.weightOf(b, U) - L.weightOf(a, U) || ORDER.indexOf(a) - ORDER.indexOf(b)).slice(0, k);
-  }
-
-  function chipHTML(f, code) {
-    const h = BY[code], s = S.scores[code].parts[f];
-    const cls = s == null ? 'na' : s >= 65 ? 'good' : s < 40 ? 'bad' : '';
-    return `<button class="stat ${cls}" data-stat="${f}" data-code="${code}" aria-label="${FACTORS[f].label}: ${esc(L.rawValue(f, h, U))}. Tap for source.">${FACTORS[f].emoji} ${esc(L.rawValue(f, h, U))}</button>`;
-  }
-
   function cardHTML(code, depth) {
-    const h = BY[code], p = PROF[code], total = S.scores[code].total;
-    const cls = depth === 0 ? '' : depth === 1 ? 'behind' : 'behind2';
+    const h = BY[code], p = PROF[code];
     S.photo[code] = S.photo[code] || 0;
-    return `<article class="card ${cls}" data-code="${code}" aria-label="${esc(p.d)}">
+    const showHint = depth === 0 && !hinted;
+    return `<article class="card${depth ? ' behind' : ''}" data-code="${code}" aria-label="${esc(p.d)}">
       <div class="photo">
         <div class="slide" data-slide>${photo(code, S.photo[code])}</div>
         <div class="bars" aria-hidden="true">${mediaList(code).map((_, i) => `<i class="${i === S.photo[code] ? 'on' : ''}"></i>`).join('')}</div>
-        <div class="tapz l" data-tap="-1"></div><div class="tapz r" data-tap="1"></div>
-        <div class="shade"></div>
-        <div class="loc-pill">📍 ${esc(h.borough.toUpperCase())} · ${esc(h.code)}</div>
-        <div class="stamp like">LIKE</div><div class="stamp nope">NOPE</div><div class="stamp sup">SUPER</div>
-        <div class="swipe-hints" aria-hidden="true"><span class="l">← Swipe Left to Pass</span><span class="r">Swipe Right to Like →</span></div>
-      </div>
-      <div class="under">
-        <div class="name-row"><h2>${esc(p.d)}<i class="dot" title="Verified by open data"></i></h2><span class="age">Age: ${p.age}</span></div>
-        <p class="tagline">“${esc(p.tag)}”</p>
-        <div class="stat-chips">${topFactorsFor(code).map((f) => chipHTML(f, code)).join('')}</div>
-        <div class="flagchips"><span class="fc good"><span>✔ ${esc(L.fill(p.green, h))}</span></span><span class="fc bad"><span>✕ ${esc(L.fill(p.red, h))}</span></span></div>
+        <div class="tapz l" data-tap="-1"></div><div class="tapz m" data-act="info"></div><div class="tapz r" data-tap="1"></div>
+        <div class="stamp like">LIKE</div><div class="stamp nope">NOPE</div>
+        ${showHint ? '<div class="swipe-hints" aria-hidden="true"><span>Pass</span><span>Like</span></div>' : ''}
+        <div class="cap" data-act="info">
+          <div class="cap-top">${bullet(h.borough)}<span>${esc(h.borough)} · Age ${esc(p.age)}</span></div>
+          <h2>${esc(p.d)}</h2>
+          <p class="statline"><span>${rentShort(h)}</span><span>${esc(commuteShort(h))}</span>${h.lines.length ? `<span class="lines">${linesRow(h, 4)}</span>` : ''}</p>
+        </div>
       </div>
     </article>`;
   }
 
   function renderDeck() {
-    setTop({ back: true, right: `<span class="pill" id="counter">${Math.min(S.idx + 1, S.deck.length)} of ${S.deck.length}</span>` });
+    view = 'deck'; hideToast();
+    setTop({ back: false, right: meBtn() });
     setTabs('swipe');
-    const rest = S.deck.slice(S.idx, S.idx + 3);
+    const rest = S.deck.slice(S.idx, S.idx + 2);
     stage.innerHTML = `<div class="deck-area" id="deck">${rest.map((c, i) => cardHTML(c, i)).reverse().join('')}</div>
       <div class="actions">
-        <button class="act undo" data-act="undo" aria-label="Undo last swipe" ${S.idx ? '' : 'disabled'}>↺</button>
-        <button class="act no" data-act="nope" aria-label="Pass (left arrow)">✕</button>
-        <button class="act sup" data-act="super" aria-label="Super like (up arrow), ${S.supers} left" data-n="${S.supers}" ${S.supers ? '' : 'disabled'}>★</button>
-        <button class="act info" data-act="info" aria-label="Full profile">ⓘ</button>
-        <button class="act yes" data-act="like" aria-label="Like (right arrow)">♥</button>
+        <button class="act no" data-act="nope" aria-label="Pass (left arrow)">${ICON.x}</button>
+        <button class="act yes" data-act="like" aria-label="Like (right arrow)">${ICON.check}</button>
       </div>`;
     const top = $('#deck .card:last-child');
     if (top) attachDrag(top);
@@ -307,10 +327,10 @@
 
   function attachDrag(card) {
     let sx = 0, sy = 0, dx = 0, dy = 0, down = false, moved = false, captured = false, pid = 0;
-    const like = $('.stamp.like', card), nope = $('.stamp.nope', card), sup = $('.stamp.sup', card);
+    const like = $('.stamp.like', card), nope = $('.stamp.nope', card);
     const clamp01 = (x) => Math.max(0, Math.min(1, x));
     card.addEventListener('pointerdown', (e) => {
-      if (S.busy || (e.target.closest('button') && !e.target.closest('.tapz'))) return;
+      if (S.busy || e.target.closest('button')) return;
       down = true; moved = false; captured = false; pid = e.pointerId; sx = e.clientX; sy = e.clientY; dx = dy = 0;
       card.classList.remove('snap');
     });
@@ -319,16 +339,14 @@
       dx = e.clientX - sx; dy = e.clientY - sy;
       if (Math.abs(dx) + Math.abs(dy) > 8) moved = true;
       if (moved && !captured) { captured = true; card.setPointerCapture(pid); } // capture only once it's a drag, so taps still reach the photo zones
-      card.style.transform = `translate(${dx}px, ${dy}px) rotate(${dx / 18}deg)`;
+      card.style.transform = `translate(${dx}px, ${dy * 0.3}px) rotate(${dx / 22}deg)`;
       like.style.opacity = clamp01(dx / 90); nope.style.opacity = clamp01(-dx / 90);
-      sup.style.opacity = Math.abs(dx) < 60 ? clamp01(-dy / 90) : 0;
     });
     const end = () => {
       if (!down) return; down = false;
       if (dx > 110) fly(card, 'like');
       else if (dx < -110) fly(card, 'nope');
-      else if (dy < -110 && Math.abs(dx) < 80) fly(card, 'super');
-      else { card.classList.add('snap'); card.style.transform = ''; like.style.opacity = nope.style.opacity = sup.style.opacity = 0; }
+      else { card.classList.add('snap'); card.style.transform = ''; like.style.opacity = nope.style.opacity = 0; }
     };
     card.addEventListener('pointerup', end); card.addEventListener('pointercancel', end);
     // swallow the click that follows a drag
@@ -337,13 +355,12 @@
 
   function fly(card, dir) {
     if (S.busy) return;
-    if (dir === 'super' && S.supers < 1) { toast('No Super Likes left ⭐'); card.classList.add('snap'); card.style.transform = ''; return; }
-    S.busy = true;
-    const stamp = $(dir === 'like' ? '.stamp.like' : dir === 'nope' ? '.stamp.nope' : '.stamp.sup', card);
+    S.busy = true; markHinted(); hideToast();
+    const stamp = $(dir === 'like' ? '.stamp.like' : '.stamp.nope', card);
     if (stamp) stamp.style.opacity = 1;
     card.classList.add('fly');
-    card.style.transform = dir === 'like' ? 'translate(520px,-40px) rotate(24deg)' : dir === 'nope' ? 'translate(-520px,-40px) rotate(-24deg)' : 'translate(0,-640px) rotate(0deg)';
-    setTimeout(() => onSwipe(card.dataset.code, dir), 360);
+    card.style.transform = dir === 'like' ? 'translate(520px,-30px) rotate(18deg)' : 'translate(-520px,-30px) rotate(-18deg)';
+    setTimeout(() => onSwipe(card.dataset.code, dir), 340);
   }
 
   function swipeButton(dir) {
@@ -357,24 +374,23 @@
     if (dir === 'nope') {
       if (accepts && !S.reconsidered.has(code)) return openRegret(code);
       S.results[code] = { dir, accepted: accepts, total };
-      return advance();
+      advance();
+      return toast(`Passed on ${PROF[code].d}`, true);
     }
-    if (dir === 'super') S.supers -= 1;
     if (accepts) {
-      S.results[code] = { dir, accepted: true, total, sup: dir === 'super' };
-      return openMatch(code, dir === 'super');
+      S.results[code] = { dir, accepted: true, total };
+      return openMatch(code);
     }
-    if (dir === 'super') S.supers += 1; // returned, they said no
     S.results[code] = { dir, accepted: false, total };
-    return openReject(code, dir === 'super');
+    return openReject(code);
   }
 
   function undoSwipe() {
-    if (!S || S.busy || S.idx === 0) return toast('Nothing to undo');
-    const prev = S.deck[S.idx - 1], r = S.results[prev];
-    if (r && r.dir === 'super' && r.accepted) S.supers += 1; // the Super Like comes back
+    hideToast();
+    if (!S || S.busy || S.idx === 0) return;
+    const prev = S.deck[S.idx - 1];
     delete S.results[prev]; S.reconsidered.delete(prev);
-    S.idx -= 1; renderDeck(); toast('Undid ' + PROF[prev].d + ' ↺');
+    S.idx -= 1; renderDeck(); toast(`${PROF[prev].d} is back`);
   }
 
   function advance() {
@@ -384,37 +400,21 @@
   }
 
   // ------------------------------------------------------------------ sheets
-  function openSheet(html, mode, full = false) {
-    sheetMode = mode;
-    sheet.className = 'sheet' + (full ? ' full' : '');
-    sheet.innerHTML = `<div class="grab"></div><button class="sheet-x" data-act="sheet-x" aria-label="Close">✕</button>${html}`;
+  function openSheet(html, mode, full = false, extra = '') {
+    sheetMode = mode; sheetStash = null;
+    sheet.className = 'sheet' + (full ? ' full' : '') + (extra ? ' ' + extra : '');
+    sheet.innerHTML = `<div class="grab"></div><button class="sheet-x" data-act="sheet-x" aria-label="Close">${ICON.x}</button>${html}`;
     sheetWrap.hidden = false; sheet.scrollTop = 0; sheet.setAttribute('tabindex', '-1'); sheet.focus({ preventScroll: true });
   }
-  function closeSheet() { sheetWrap.hidden = true; sheet.innerHTML = ''; sheetMode = null; hidePop(); }
+  function closeSheet() { sheetWrap.hidden = true; sheet.innerHTML = ''; sheetMode = null; sheetStash = null; hidePop(); }
 
   function barsHTML(code) {
     const sc = S ? S.scores[code] : { parts: L.score(BY[code], U).parts };
     const rows = ORDER.filter((f) => sc.parts[f] != null && L.weightOf(f, U) > 0).sort((a, b) => L.weightOf(b, U) - L.weightOf(a, U));
-    return `<div class="bars-row">${rows.map((f) => `<div class="br"><span>${FACTORS[f].emoji} ${FACTORS[f].label}</span><div class="t"><i class="${sc.parts[f] < 40 ? 'low' : ''}" style="width:${Math.round(sc.parts[f])}%"></i></div><span>${Math.round(sc.parts[f])}</span></div>`).join('')}</div>`;
+    return `<div class="bars-row">${rows.map((f) => `<div class="br"><span>${FACTORS[f].label}</span><div class="t"><i class="${sc.parts[f] < 40 ? 'low' : ''}" style="width:${Math.round(sc.parts[f])}%"></i></div><span>${Math.round(sc.parts[f])}</span></div>`).join('')}</div>`;
   }
 
-  function dsLabel(f) {
-    if (f === 'rent') return 'zillow-zori';
-    if (f === 'commute' || f === 'transit') return 'mta-gtfs';
-    return META.sources[FACTORS[f].src].dataset;
-  }
-
-  function statGrid(code) {
-    const h = BY[code], parts = (S ? S.scores[code] : L.score(h, U)).parts;
-    return `<div class="statgrid">${ORDER.filter((f) => !(f === 'commute' && U.work === 'remote')).map((f) => {
-      const s = parts[f], cls = s == null ? '' : s >= 65 ? 'good' : s < 40 ? 'bad' : '';
-      return `<button class="sg ${cls}" data-stat="${f}" data-code="${code}"><div class="k">${FACTORS[f].emoji} ${FACTORS[f].label}</div><div class="v">${esc(L.rawValue(f, h, U))}</div><div class="r">${esc(L.rankLabel(f, h) || (f === 'commute' ? 'est. by subway' : 'no data'))}</div><code class="ds">${esc(dsLabel(f))}</code></button>`;
-    }).join('')}</div>`;
-  }
-
-  const LINE_COLOR = { 1: '#ee352e', 2: '#ee352e', 3: '#ee352e', 4: '#00933c', 5: '#00933c', 6: '#00933c', '6X': '#00933c', 7: '#b933ad', '7X': '#b933ad', A: '#0039a6', C: '#0039a6', E: '#0039a6', B: '#ff6319', D: '#ff6319', F: '#ff6319', M: '#ff6319', G: '#6cbe45', J: '#996633', Z: '#996633', L: '#a7a9ac', N: '#fccc0a', Q: '#fccc0a', R: '#fccc0a', W: '#fccc0a', S: '#808183', SIR: '#0039a6' };
-  const lineDot = (l) => `<span class="line" style="background:${LINE_COLOR[l] || '#777'};${['N', 'Q', 'R', 'W'].includes(l) ? 'color:#222' : ''}">${esc(l === 'SIR' ? 'SI' : l.replace('X', ''))}</span>`;
-  const rating = (rank) => (rank == null ? ['—', ''] : rank <= 14 ? ['GOOD', 'good'] : rank <= 28 ? ['FAIR', 'fair'] : ['NEEDS WORK', 'poor']);
+  const rating = (rank) => (rank == null ? ['n/a', ''] : rank <= 14 ? ['Good', 'good'] : rank <= 28 ? ['Fair', 'fair'] : ['Needs work', 'poor']);
   const pctBar = (rank) => (rank == null ? 0 : Math.round((100 * (N - rank)) / (N - 1)));
   const srcRow = (label, code) => `<div class="src"><span>${esc(label)}</span><code>${esc(code)}</code></div>`;
   const medianRent = (() => { const v = HOODS.map((h) => h.rent_typical).filter((x) => x != null).sort((a, b) => a - b); return v[Math.floor(v.length / 2)]; })();
@@ -425,34 +425,35 @@
     return ['#' + h.borough.replace(/\s/g, '')].concat(picks);
   }
 
-  // the "Open Data Deep-Dive": one panel per factor, each with its dataset
+  // the data deep-dive: one panel per factor, each with its dataset
   function deepDive(code) {
     const h = BY[code], r = h.ranks, S_ = META.sources;
     const m = U.work === 'remote' ? null : h.commute_min[U.work];
-    const bigT = U.work === 'remote' ? `${h.stations} stations` : h.code === U.work ? 'Right there' : m == null ? 'No rail route' : `${m} min`;
-    const rentBig = h.rent_typical == null ? '—' : '$' + L.num(h.rent_typical);
+    const bigT = U.work === 'remote' ? `${h.stations} stations` : h.code === U.work ? 'Right here' : m == null ? 'No rail route' : `${m} min`;
+    const rentBig = h.rent_typical == null ? 'n/a' : '$' + L.num(h.rent_typical);
     const ra = rating(r.air), rg = rating(r.green), rs = rating(r.safety);
+    const mark = (good) => `<span class="mark ${good ? 'up' : 'down'}">${good ? '▲' : '▼'}</span>`;
     return `
-      <div class="panel statp"><div class="row"><b>🍴 Food &amp; Cafe Density</b><span><span class="big ${r.food <= 21 ? 'green' : 'red'}">${L.num(h.restaurants_per_km2)}</span> / km²</span></div>
-        <div class="row sub"><span>${esc(L.rankLabel('food', h))} of ${N}</span><span>Eateries</span></div><div class="bar"><i style="width:${pctBar(r.food)}%"></i></div>${srcRow(S_.food.label, 'dataset: ' + S_.food.dataset)}</div>
-      <div class="panel statp"><div class="row"><b>🚇 Transit &amp; Commute</b><span class="big">${esc(bigT)}</span></div>
-        <div class="row sub"><span>${h.lines.length ? h.lines.map(lineDot).join('') : 'No subway lines'}</span><span>${U.work === 'remote' ? 'subway access' : 'to ' + esc(META.work_areas[U.work])}</span></div>
-        <div class="two" style="margin-top:10px"><div class="mini">Subway stations<b>${h.stations}</b></div><div class="mini">Per sq km<b>${h.stations_per_km2 == null ? '—' : h.stations_per_km2}</b></div></div>
-        ${srcRow(S_.commute.label, 'feed: mta-gtfs')}</div>
-      <div class="panel statp"><div class="row"><b>💵 Rent Realism</b><span class="big ${r.rent != null && r.rent > 21 ? 'red' : 'green'}">${rentBig}</span></div>
-        <div class="row sub"><span>Typical rent, all homes</span><span>Median of 42 areas: $${L.num(medianRent)}</span></div>
-        <div class="mini" style="margin-top:10px;text-align:left">${r.rent == null ? 'No rent data for this area.' : `${esc(L.rankLabel('rent', h))} of ${N}. Median across ${h.rent_zip_count} of ${h.zips.length} ZIPs. Not 1BR, not a quote.`}</div>${srcRow(S_.rent.label, 'zillow-zori')}</div>
+      <div class="panel statp"><div class="row"><b>Food</b><span><span class="big">${L.num(h.restaurants_per_km2)}</span> / km²</span></div>
+        <div class="row sub"><span>${mark(r.food <= 21)}${esc(L.rankLabel('food', h))} of ${N}</span><span>Restaurants</span></div><div class="bar"><i style="width:${pctBar(r.food)}%"></i></div>${srcRow(S_.food.label, S_.food.dataset)}</div>
+      <div class="panel statp"><div class="row"><b>Transit</b><span class="big">${esc(bigT)}</span></div>
+        <div class="row sub"><span class="lines">${h.lines.length ? h.lines.map(lineDot).join('') : 'No subway lines'}</span><span>${U.work === 'remote' ? 'subway access' : 'to ' + esc(workShort(U.work))}</span></div>
+        <div class="two" style="margin-top:12px"><div class="mini">Stations<b>${h.stations}</b></div><div class="mini">Per km²<b>${h.stations_per_km2 == null ? 'n/a' : h.stations_per_km2}</b></div></div>
+        ${srcRow(S_.commute.label, 'mta-gtfs')}</div>
+      <div class="panel statp"><div class="row"><b>Rent</b><span class="big">${rentBig}</span></div>
+        <div class="row sub"><span>${r.rent == null ? '' : mark(r.rent <= 21)}Typical monthly, any size</span><span>Median: $${L.num(medianRent)}</span></div>
+        <p class="fine">${r.rent == null ? 'No rent data for this area.' : `${esc(L.rankLabel('rent', h))} of ${N}. Median across ${h.rent_zip_count} of ${h.zips.length} ZIPs. Mixed unit sizes, not a quote.`}</p>${srcRow(S_.rent.label, 'zillow-zori')}</div>
       <div class="two">
-        <div class="panel statp"><span class="warn ${ra[1]}">${ra[0]}</span><div class="big2">${h.pm25 == null ? '—' : h.pm25.toFixed(1) + ' µg/m³'}</div><div class="sub">PM2.5 Airborne</div>${srcRow('Air Survey', S_.air.dataset)}</div>
-        <div class="panel statp"><span class="warn ${rg[1]}">${rg[0]}</span><div class="big2">${h.park_acres_per_1k.toFixed(1)}</div><div class="sub">Park acres per 1,000 people</div>${srcRow('NYC Parks', S_.green.dataset)}</div>
+        <div class="panel statp"><span class="warn ${ra[1]}">${ra[0]}</span><div class="big2">${h.pm25 == null ? 'n/a' : h.pm25.toFixed(1) + ' µg/m³'}</div><div class="sub">PM2.5</div>${srcRow('Air Survey', S_.air.dataset)}</div>
+        <div class="panel statp"><span class="warn ${rg[1]}">${rg[0]}</span><div class="big2">${h.park_acres_per_1k.toFixed(1)}</div><div class="sub">Park acres / 1,000</div>${srcRow('NYC Parks', S_.green.dataset)}</div>
       </div>
       <div class="two">
-        <div class="panel statp"><span class="warn ${rs[1]}">${rs[0]}</span><div class="big2">${h.felonies_per_1k.toFixed(1)} /1k</div><div class="sub">Felony complaints</div>${srcRow('NYPD', S_.safety.dataset)}</div>
-        <div class="panel statp"><span class="warn ${r.density <= 14 ? 'fair' : 'good'}">${r.density <= 14 ? 'BUSY' : 'CALM'}</span><div class="big2">${L.num(h.pop_density_per_km2)}</div><div class="sub">People per sq km</div>${srcRow('Census ZCTA', S_.density.dataset)}</div>
+        <div class="panel statp"><span class="warn ${rs[1]}">${rs[0]}</span><div class="big2">${h.felonies_per_1k.toFixed(1)}</div><div class="sub">Felonies / 1,000</div>${srcRow('NYPD', S_.safety.dataset)}</div>
+        <div class="panel statp"><span class="warn ${r.density <= 14 ? 'fair' : 'good'}">${r.density <= 14 ? 'Busy' : 'Calm'}</span><div class="big2">${L.num(h.pop_density_per_km2)}</div><div class="sub">People / km²</div>${srcRow('Census ZCTA', S_.density.dataset)}</div>
       </div>
-      <div class="panel rodent statp"><div class="row"><b>🐀 The Rodent Report</b><span class="big red">${h.rat_active_pct == null ? '—' : h.rat_active_pct.toFixed(1) + '%'}</span></div>
+      <div class="panel statp"><div class="row"><b>Rats</b><span class="big">${h.rat_active_pct == null ? 'n/a' : h.rat_active_pct.toFixed(1) + '%'}</span></div>
         <div class="sub">${L.num(h.rat_active)} of ${L.num(h.rat_initial_inspections)} initial inspections found active rat signs in the last 12 months.</div>
-        ${srcRow('DOHMH Rodent Inspection', 'dataset: ' + S_.rats.dataset)}</div>`;
+        ${srcRow('DOHMH Rodent Inspection', S_.rats.dataset)}</div>`;
   }
 
   function creditsHTML(code) {
@@ -464,65 +465,81 @@
     const h = BY[code], p = PROF[code], fill = (s) => esc(L.fill(s, h));
     const total = (S ? S.scores[code] : L.score(h, U)).total;
     const why = L.whyYes(h, U, 3);
-    return `<div class="dhead"><button class="ibtn" data-act="sheet-x" aria-label="Back">‹</button><div class="t">${esc(p.d)} Profile<em>UHF-${h.code}</em><small>${esc(h.borough)} · ${h.zips.length} ZIPs</small></div></div>
+    return `<div class="dhead"><button class="ibtn" data-act="sheet-x" aria-label="Back">${ICON.back}</button><div class="t">${bullet(h.borough, 'sm')}<span>${esc(p.d)}</span></div>${match ? `<span class="pct">${total}%</span>` : ''}</div>
       <div class="dbody">
-        ${match ? `<div class="panel g matchbanner"><b>It's a match!</b><span>${esc(U.name)} + ${esc(p.d)}</span></div>` : ''}
-        <div class="hero-wrap"><div class="dhero"><div class="media">${photo(code, 0)}</div><span class="bpill">${match ? `● ${total}% Compatibility` : '● ' + esc(h.borough)}</span><span class="bpill age">Age: ${p.age}</span><div class="htext"><h1>${esc(p.d)}</h1><small>ZIP: ${h.zips.join(', ')} · ${esc(h.borough)}</small></div></div></div>
-        <div class="panel bio"><h4>EXTENDED BIO</h4>“${fill(p.bio)}”</div>
+        <div class="dhero"><div class="media">${photo(code, 0)}</div><div class="htext"><h1>${esc(p.d)}</h1><small>${esc(h.borough)} · Age ${esc(p.age)} · ${h.zips.length} ZIP${h.zips.length === 1 ? '' : 's'}</small></div></div>
+        <p class="bio">${fill(p.bio)}</p>
         <div class="tags">${hashtags(code).map((t) => `<span class="tag">${esc(t)}</span>`).join('')}</div>
-        <div class="panel"><h4>LOOKING FOR</h4>${esc(p.look)}</div>
-        ${p.pr.map(([q, a]) => `<div class="panel"><h4>${esc(q.toUpperCase().replace(/:$/, ''))}</h4>${fill(a)}</div>`).join('')}
-        <div class="panel g"><h4>▲ GREEN FLAGS</h4>${fill(p.green)}</div>
-        <div class="panel r"><h4>▼ RED FLAGS</h4>${fill(p.red)}</div>
-        ${match && why.length ? `<div class="panel g"><h4>WHY WE CLICK</h4><ul class="why">${why.map((w) => `<li>${esc(w.text)}</li>`).join('')}</ul></div>` : ''}
-        ${match ? `<div class="panel"><h4>HOW WE SCORE FOR YOU</h4>${barsHTML(code)}</div>` : ''}
-        <div class="sec">Open Data Deep-Dive <em>Socrata Verified</em></div>
+        <div class="panel"><h4>Looking for</h4>${esc(p.look)}</div>
+        ${p.pr.map(([q, a]) => `<div class="panel"><h4>${esc(q.replace(/:$/, ''))}</h4>${fill(a)}</div>`).join('')}
+        <div class="panel"><h4><span class="mark up">▲</span>Green flags</h4>${fill(p.green)}</div>
+        <div class="panel"><h4><span class="mark down">▼</span>Red flags</h4>${fill(p.red)}</div>
+        ${match && why.length ? `<div class="panel"><h4>Why it works</h4><ul class="why">${why.map((w) => `<li>${esc(w.text)}</li>`).join('')}</ul></div>` : ''}
+        ${match ? `<div class="panel"><h4>How they score for you</h4>${barsHTML(code)}</div>` : ''}
+        <h3 class="sec">The data</h3>
         ${deepDive(code)}
-        <div class="panel story"><h4>${esc(p.story[0].toUpperCase())}</h4>${fill(p.story[1])}<p class="check">Quirky-story facts are still being fact-checked.</p></div>
+        <div class="panel"><h4>${esc(p.story[0])}</h4>${fill(p.story[1])}<p class="fine">Story facts are still being fact-checked.</p></div>
         ${match ? startLooking(code) : ''}
         ${creditsHTML(code)}
-        <div class="panel guarantee">🛡 Civic Open Data Guarantee. Values shown are cited or left blank. Not affiliated with the MTA, HPD, or real estate syndicates.</div>
+        <p class="fine center">Every number is cited or left blank. Not affiliated with the MTA, HPD, or any landlord. <button class="link" data-act="sources">Data sources</button></p>
       </div>`;
   }
 
   function startLooking(code) {
     const h = BY[code], p = PROF[code], t = L.tokens(h);
     const q = encodeURIComponent(`apartments for rent ${p.q}`);
-    const near = h.lines.length ? `Start near the <b>${esc(lines(h))}</b> (${h.stations} station${h.stations === 1 ? '' : 's'}).` : 'This area has no subway station. Look near buses, rail or the ferry.';
-    const rent = h.rent_typical == null ? 'We have no rent data for this area.' : `Typical rent here is <b>${t.rent}</b> (Zillow rent index, a median across ${h.rent_zip_count} of ${h.zips.length} ZIPs, not a quote).`;
-    return `<div class="panel g lookpanel"><h4>WHERE TO START LOOKING</h4>
-      <p>${near} ${rent}</p><p style="margin-top:6px">ZIPs to search: <b>${h.zips.join(', ')}</b></p>
-      <div class="links" style="margin-top:12px">
-        <a class="a-btn" href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener">Search listings in ${esc(p.q.replace(/ (Brooklyn|Bronx|Queens|Manhattan|Staten Island)$/, ''))} <span>↗</span></a>
-        <a class="a-btn" href="https://streeteasy.com/" target="_blank" rel="noopener">StreetEasy <span>↗</span></a>
-        <a class="a-btn" href="https://hpdonline.nyc.gov/hpdonline/" target="_blank" rel="noopener">Check a building's violations (HPD) <span>↗</span></a>
-      </div><p class="check">Before you sign: look up the building. Landlords won't volunteer its record.</p></div>`;
+    const near = h.lines.length ? `Start near the <b>${esc(h.lines.join(' '))}</b> (${h.stations} station${h.stations === 1 ? '' : 's'}).` : 'No subway here. Look near buses, rail or the ferry.';
+    const rent = h.rent_typical == null ? 'No rent data for this area.' : `Typical rent is <b>${t.rent}</b>. Zillow index, a median across ${h.rent_zip_count} of ${h.zips.length} ZIPs, not a quote.`;
+    return `<div class="panel"><h4>Where to start looking</h4>
+      <p>${near} ${rent}</p><p style="margin-top:8px">ZIPs: <b>${h.zips.join(', ')}</b></p>
+      <div class="links">
+        <a class="a-btn" href="https://www.google.com/search?q=${q}" target="_blank" rel="noopener">Listings in ${esc(p.q.replace(/ (Brooklyn|Bronx|Queens|Manhattan|Staten Island)$/, ''))}${ICON.out}</a>
+        <a class="a-btn" href="https://streeteasy.com/" target="_blank" rel="noopener">StreetEasy${ICON.out}</a>
+        <a class="a-btn" href="https://hpdonline.nyc.gov/hpdonline/" target="_blank" rel="noopener">Building violations (HPD)${ICON.out}</a>
+      </div><p class="fine">Look up the building before you sign. The landlord won't bring it up.</p></div>`;
   }
 
-  function openProfile(code) { openSheet(`${profileBody(code, false)}<div class="sheet-cta row"><button class="btn alt" data-act="sheet-pass">✕ PASS</button><button class="btn mint" data-act="sheet-like">LIKE MATCH ♥</button></div>`, 'profile', true); }
-
-  function openMatch(code, sup) {
-    const p = PROF[code];
-    openSheet(`${profileBody(code, true)}${sup ? '<p class="note" style="margin-top:6px">⭐ Super Match! Yours is ranked first on the results screen.</p>' : ''}<div class="sheet-cta"><button class="btn block" data-act="chat" data-code="${code}" data-from="match">Chat with ${esc(p.d)}</button><button class="btn mint block" data-act="match-next">${S.idx + 1 >= S.deck.length ? 'See all my matches' : 'Keep swiping →'}</button></div>`, 'match', true);
-    void p;
+  function openProfile(code) {
+    openSheet(`${profileBody(code, false)}<div class="sheet-cta row"><button class="btn ghost" data-act="sheet-pass">${ICON.x}Pass</button><button class="btn primary" data-act="sheet-like">${ICON.check}Like</button></div>`, 'profile', true);
   }
 
-  function openReject(code, sup) {
+  // match: a black screen, one line, the borough bullet
+  function openMatch(code) {
+    const h = BY[code], p = PROF[code], total = S.scores[code].total;
+    openSheet(`<div class="match-screen">
+        <div class="ms-mid">
+          ${bullet(h.borough, 'xl')}
+          <p class="ms-k">It's a match</p>
+          <h2>${esc(p.d)}</h2>
+          <p class="ms-pct"><b>${total}%</b> compatible</p>
+        </div>
+        <div class="ms-cta">
+          <button class="btn primary block" data-act="chat" data-code="${code}" data-from="match">Send a message</button>
+          <button class="btn ghost block" data-act="match-profile" data-code="${code}">See the profile</button>
+          <button class="link" data-act="match-next">${S.idx + 1 >= S.deck.length ? 'See all matches' : 'Keep swiping'}</button>
+        </div>
+      </div>`, 'match', true, 'black');
+  }
+  function openMatchProfile(code) {
+    openSheet(`${profileBody(code, true)}<div class="sheet-cta"><button class="btn primary block" data-act="chat" data-code="${code}" data-from="match">Send a message</button><button class="btn ghost block" data-act="match-next">${S.idx + 1 >= S.deck.length ? 'See all matches' : 'Keep swiping'}</button></div>`, 'match', true);
+  }
+
+  function openReject(code) {
     const h = BY[code], p = PROF[code], total = S.scores[code].total, why = L.whyNo(h, U, 3);
-    openSheet(`<div class="result"><div class="big" aria-hidden="true">💔</div><h2>It\'s not you, it\'s me.</h2><p class="who">${esc(p.d)} swiped left on ${esc(U.name)}</p>
-      <p class="line">${esc(p.rej)}</p>
-      ${why.length ? `<div class="why"><h3 style="text-align:left;font-size:13px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)">Here\'s why</h3>${why.map((w) => `<li>${esc(w.text)}</li>`).join('')}</div>` : '<p class="line">No big dealbreaker. Just not enough sparks.</p>'}
-      <span class="big-score">${total}% compatible</span><p class="note">${esc(p.d)} says yes at ${L.MATCH_AT}% or more.${sup ? ' Your Super Like was returned ⭐' : ''}</p></div>
-      <div class="sheet-cta"><button class="btn block" data-act="rej-next">Ouch. Next →</button></div>`, 'reject');
+    openSheet(`<div class="result"><p class="kicker">${bullet(h.borough, 'sm')}Swiped left on you</p><h2>${esc(p.d)} passed.</h2>
+      <p class="r-line">${esc(p.rej)}</p>
+      ${why.length ? `<h4>The reasons</h4><ul class="why">${why.map((w) => `<li>${esc(w.text)}</li>`).join('')}</ul>` : '<p class="r-line">No dealbreaker. Just no spark.</p>'}
+      <p class="score"><b>${total}%</b> compatible. They needed ${L.MATCH_AT}%.</p></div>
+      <div class="sheet-cta"><button class="btn primary block" data-act="rej-next">Next</button></div>`, 'reject');
   }
 
   function openRegret(code) {
     const h = BY[code], p = PROF[code], total = S.scores[code].total, why = L.whyYes(h, U, 3);
-    openSheet(`<div class="result"><div class="big" aria-hidden="true">🥺</div><h2>Wait… are you sure?</h2><p class="who">${esc(p.d)} was ready to say yes to ${esc(U.name)}</p>
-      <p class="line">${esc(p.reg)}</p>
-      ${why.length ? `<div class="why"><h3 style="text-align:left;font-size:13px;letter-spacing:.1em;text-transform:uppercase;color:var(--ink-3)">Why we might actually work</h3>${why.map((w) => `<li>${esc(w.text)}</li>`).join('')}</div>` : ''}
-      <span class="big-score">${total}% compatible</span></div>
-      <div class="sheet-cta"><button class="btn mint block" data-act="reconsider" data-code="${code}">Okay, actually yes</button><button class="btn alt block" data-act="keepno" data-code="${code}">Still no</button></div>`, 'regret');
+    openSheet(`<div class="result"><p class="kicker">${bullet(h.borough, 'sm')}Hold on</p><h2>${esc(p.d)} was into you.</h2>
+      <p class="r-line">${esc(p.reg)}</p>
+      ${why.length ? `<h4>Why it could work</h4><ul class="why">${why.map((w) => `<li>${esc(w.text)}</li>`).join('')}</ul>` : ''}
+      <p class="score"><b>${total}%</b> compatible.</p></div>
+      <div class="sheet-cta row"><button class="btn ghost" data-act="keepno" data-code="${code}">Still no</button><button class="btn primary" data-act="reconsider" data-code="${code}">Fine, yes</button></div>`, 'regret');
   }
 
   // ------------------------------------------------------------------ chat with a match
@@ -533,16 +550,15 @@
   const saveChats = () => { try { localStorage.setItem(CHAT_KEY, JSON.stringify(chats)); } catch (e) { /* ignore */ } };
   let chatCode = null, chatFrom = null, chatHist = [], chatBusy = false;
 
-  function bubble(role, text) { return `<div class="msg ${role}">${esc(text)}</div>`; }
+  function bubble(role, text) { return `<div class="msg ${role}">${esc(role === 'them' ? noEmoji(text) : text)}</div>`; }
   function openChat(code, from) {
-    const p = PROF[code], total = (S ? S.scores[code] : L.score(BY[code], U)).total;
+    const p = PROF[code], h_ = BY[code], total = (S ? S.scores[code] : L.score(h_, U)).total;
     chatCode = code; chatFrom = from;
     chatHist = (chats[code] || { msgs: [] }).msgs;
-    const ph = (PHOTOS[code] || [])[0], h_ = BY[code];
-    openSheet(`<div class="chead"><button class="ibtn" data-act="chat-back" aria-label="Back">‹</button><div class="av">${ph ? `<img src="${esc(ph.src)}" alt="">` : esc(p.d.charAt(0))}</div><div class="t"><strong>${esc(p.d)}</strong><small><span class="m">● matched</span> · ${total}% compatible · AI playing a neighborhood</small></div></div>
-      <div class="chat-log" id="chat-log" aria-live="polite"><div class="matchcard"><h3>You &amp; ${esc(p.d)} Matched!</h3><p>Ask about rent, rats, transit or what it's really like before you sign a lease.</p><div class="tiles"><div class="tile"><small>TYPICAL RENT</small><b>${esc(L.rawValue('rent', h_).replace('/mo', ''))}</b></div><div class="tile"><small>${U.work === 'remote' ? 'SUBWAY STATIONS' : 'TO WORK'}</small><b>${U.work === 'remote' ? h_.stations : esc(L.rawValue('commute', h_, U))}</b></div><div class="tile"><small>RAT SIGNS</small><b>${h_.rat_active_pct == null ? '—' : h_.rat_active_pct.toFixed(0) + '%'}</b></div></div></div>${bubble('them', `Hey ${U.name}. ${p.tag}`)}${chatHist.map((m) => bubble(m.role === 'model' ? 'them' : 'me', m.text)).join('')}</div>
-      <div class="qchips"><button data-q="Best coffee spot?">☕ Coffee</button><button data-q="What's the typical rent?">💵 Avg Rent</button><button data-q="How is the commute?">🚇 Commute</button><button data-q="Any rat problems?">🐀 Rats</button></div>
-      <form class="chat-form" id="chat-form"><input id="chat-in" autocomplete="off" maxlength="300" placeholder="Ask ${esc(p.d)} anything…" aria-label="Message"><button class="send" type="submit" aria-label="Send">↑</button></form>`, 'chat', true);
+    openSheet(`<div class="chead"><button class="ibtn" data-act="chat-back" aria-label="Back">${ICON.back}</button><div class="av">${thumb(code)}</div><div class="t"><strong>${esc(p.d)}</strong><small>${total}% compatible · AI playing a neighborhood</small></div></div>
+      <div class="chat-log" id="chat-log" aria-live="polite"><div class="matchcard"><p class="kicker">${bullet(h_.borough, 'sm')}Matched</p><p>Ask about rent, rats, the commute, or what it's really like before you sign.</p><div class="tiles"><div class="tile"><small>Rent</small><b>${esc(rentShort(h_))}</b></div><div class="tile"><small>${U.work === 'remote' ? 'Stations' : 'To work'}</small><b>${U.work === 'remote' ? h_.stations : esc(L.rawValue('commute', h_, U))}</b></div><div class="tile"><small>Rat signs</small><b>${h_.rat_active_pct == null ? 'n/a' : h_.rat_active_pct.toFixed(0) + '%'}</b></div></div></div>${bubble('them', `Hey ${U.name}. ${p.tag}`)}${chatHist.map((m) => bubble(m.role === 'model' ? 'them' : 'me', m.text)).join('')}</div>
+      <div class="qchips"><button data-q="Best coffee spot?">Coffee</button><button data-q="What's the typical rent?">Rent</button><button data-q="How is the commute?">Commute</button><button data-q="Any rat problems?">Rats</button></div>
+      <form class="chat-form" id="chat-form"><input id="chat-in" autocomplete="off" maxlength="300" placeholder="Message ${esc(p.d)}" aria-label="Message"><button class="send" type="submit" aria-label="Send">${ICON.up}</button></form>`, 'chat', true);
     $('#chat-form').addEventListener('submit', (e) => { e.preventDefault(); sendChat(); });
     const log = $('#chat-log'); log.scrollTop = log.scrollHeight;
     $('#chat-in').focus({ preventScroll: true });
@@ -557,7 +573,7 @@
     log.insertAdjacentHTML('beforeend', bubble('me', text) + '<div class="msg them typing" id="typing">…</div>');
     log.scrollTop = log.scrollHeight;
     try {
-      const reply = await CHAT.send(code, U, total, chatHist);
+      const reply = noEmoji(await CHAT.send(code, U, total, chatHist));
       chatHist.push({ role: 'model', text: reply });
       chats[code].ts = Date.now(); saveChats();
       if (chatCode === code && $('#typing')) $('#typing').outerHTML = bubble('them', reply);
@@ -570,27 +586,26 @@
   }
 
   // ------------------------------------------------------------------ tabs: Swipe / Matches / Chats
+  const matchRow = (c, right, sub, act = 'view', top = false) => `<button class="match-row${top ? ' top' : ''}" data-act="${act}" data-code="${c}" data-from="view"><div class="th">${thumb(c)}</div><div class="mr-t"><b>${esc(PROF[c].d)}</b><span>${sub}</span></div><div class="pc">${right}</div></button>`;
+
   function showChats() {
-    closeSheet(); setTop({ back: false });
+    closeSheet(); view = 'chats'; setTop({ back: false, right: meBtn() });
     const codes = Object.keys(chats).filter((c) => PROF[c] && chats[c].msgs.length).sort((a, b) => chats[b].ts - chats[a].ts);
-    const row = (c) => {
-      const p = PROF[c], last = chats[c].msgs[chats[c].msgs.length - 1];
-      return `<button class="match-row" data-act="chat" data-code="${c}" data-from="view"><div class="th">${ART.sceneSVG(c, p)}</div><div><b>${esc(p.d)}</b><span>${last.role === 'user' ? 'You: ' : ''}${esc(last.text)}</span></div><div class="pc">💬</div></button>`;
-    };
-    screen(`<div class="res-hero"><div class="logo" aria-hidden="true">💬</div><h1>Messages</h1></div>
-      ${codes.length ? `<div class="stack" style="margin-top:12px">${codes.map(row).join('')}</div>`
-        : '<p class="q-sub" style="text-align:center;margin-top:16px">No chats yet. Match with a neighborhood, tap “Chat”, and your conversations are saved here.</p>'}`);
+    screen(`<div class="res-hero"><p class="kicker">Chats</p><h1>Messages.</h1></div>
+      ${codes.length ? `<div class="stack">${codes.map((c) => { const last = chats[c].msgs[chats[c].msgs.length - 1]; return matchRow(c, bullet(BY[c].borough, 'sm'), (last.role === 'user' ? 'You: ' : '') + esc(noEmoji(last.text)), 'chat'); }).join('')}</div>`
+        : '<p class="q-sub">Nothing yet. Match with a neighborhood and say something.</p>'}`);
     setTabs('chats');
+  }
+  function sortedMatches(r) {
+    return Object.keys(r).filter((c) => r[c].accepted && r[c].dir !== 'nope').sort((a, b) => r[b].total - r[a].total);
   }
   function showMatchesTab() {
     if (S && S.idx >= S.deck.length) { showResults(); return setTabs('matches'); }
-    const r = S ? S.results : {};
-    const matches = Object.keys(r).filter((c) => r[c].accepted && r[c].dir !== 'nope')
-      .sort((a, b) => (r[b].sup ? 1 : 0) - (r[a].sup ? 1 : 0) || r[b].total - r[a].total);
-    closeSheet(); setTop({ back: false });
-    screen(`<div class="res-hero"><div class="logo" aria-hidden="true">💚</div><h1>Matches</h1></div>
-      ${matches.length ? `<div class="stack" style="margin-top:12px">${matches.map((c) => { const p = PROF[c]; return `<button class="match-row" data-act="view" data-code="${c}"><div class="th">${ART.sceneSVG(c, p)}</div><div><b>${esc(p.d)}${r[c].sup ? '<span class="badge">⭐ Super</span>' : ''}</b><span>${esc(p.tag)}</span></div><div class="pc">${r[c].total}%</div></button>`; }).join('')}</div>`
-        : '<p class="q-sub" style="text-align:center;margin-top:16px">No matches yet. Keep swiping.</p>'}`);
+    const r = S ? S.results : {}, matches = sortedMatches(r);
+    closeSheet(); view = 'matches'; setTop({ back: false, right: meBtn() });
+    screen(`<div class="res-hero"><p class="kicker">Matches</p><h1>${matches.length ? matches.length + ' so far.' : 'None yet.'}</h1></div>
+      ${matches.length ? `<div class="stack">${matches.map((c) => matchRow(c, r[c].total + '%', esc(PROF[c].tag))).join('')}</div>`
+        : '<p class="q-sub">Keep swiping. Somebody out there has a short commute.</p>'}`);
     setTabs('matches');
   }
   function goTab(tab) {
@@ -602,39 +617,38 @@
 
   // ------------------------------------------------------------------ results
   function showResults() {
-    closeSheet(); setTop({ back: false });
-    $$('.confetti').forEach((c) => c.remove());
-    const r = S.results;
-    const matches = Object.keys(r).filter((c) => r[c].accepted && r[c].dir !== 'nope')
-      .sort((a, b) => (r[b].sup ? 1 : 0) - (r[a].sup ? 1 : 0) || r[b].total - r[a].total);
+    closeSheet(); view = 'results'; setTop({ back: false, right: meBtn() });
+    const r = S.results, matches = sortedMatches(r);
     const rejected = Object.keys(r).filter((c) => !r[c].accepted && r[c].dir !== 'nope');
     const gotAway = Object.keys(r).filter((c) => r[c].accepted && r[c].dir === 'nope');
     if (!matches.length) {
-      screen(`<div class="single"><div class="big" aria-hidden="true">🥲</div><h1 class="q-title" style="font-size:38px">Still single in NYC.</h1>
-        <p class="q-sub">${rejected.length ? `${rejected.length} neighborhood${rejected.length === 1 ? '' : 's'} said no, and ` : ''}you passed on the rest. The rent is still too high, the rats are still doing great, and the subway is delayed.</p>
-        <p class="q-sub"><b>Tip:</b> loosen one dealbreaker and try again. Even Park Slope compromised on strollers once.</p>
-        <div class="stack"><button class="btn block" data-act="again">Swipe again</button><button class="btn alt block" data-act="edit">Change my answers</button></div></div>`);
-      return;
+      screen(`<div class="single"><p class="kicker">End of the line</p><h1 class="q-title">Still single.</h1>
+        <p class="q-sub">${rejected.length ? `${rejected.length} said no. ` : ''}You passed on the rest. Rent is still high, the rats are thriving, and the L is delayed.</p>
+        <p class="q-sub">Loosen one dealbreaker. Even Park Slope compromised once.</p>
+        <div class="q-actions"><button class="btn primary block" data-act="again">Swipe again</button><button class="btn ghost block" data-act="refine">Change my answers</button></div></div>`);
+      return setTabs('matches');
     }
-    const row = (c, top) => { const p = PROF[c]; return `<button class="match-row ${top ? 'top' : ''}" data-act="view" data-code="${c}"><div class="th">${ART.sceneSVG(c, p)}</div><div><b>${esc(p.d)}${r[c].sup ? '<span class="badge">⭐ Super</span>' : ''}</b><span>${esc(p.tag)}</span></div><div class="pc">${r[c].total}%</div></button>`; };
-    screen(`<div class="res-hero"><h1>${matches.length === 1 ? 'One match.' : matches.length + ' matches.'}</h1><p class="q-sub" style="margin:0">${esc(U.name)}, your best fit is <b>${esc(PROF[matches[0]].d)}</b> at ${r[matches[0]].total}%.</p></div>
-      <div class="stack" style="margin-top:12px">${matches.map((c, i) => row(c, i === 0)).join('')}</div>
-      ${rejected.length ? `<h3 class="field-label" style="margin:20px 0 8px">They ghosted you</h3><div class="tagrow">${rejected.map((c) => `<span class="tag red">${esc(PROF[c].d)} · ${r[c].total}%</span>`).join('')}</div>` : ''}
-      ${gotAway.length ? `<h3 class="field-label" style="margin:16px 0 8px">The ones that got away</h3><div class="tagrow">${gotAway.map((c) => `<span class="tag">${esc(PROF[c].d)} · ${r[c].total}%</span>`).join('')}</div>` : ''}
-      <div class="q-actions"><button class="btn block" data-act="again">Restart</button><button class="btn alt block" data-act="edit">Change my answers</button></div>`);
+    const chips = (list) => list.map((c) => `<span class="tag">${esc(PROF[c].d)} · ${r[c].total}%</span>`).join('');
+    screen(`<div class="res-hero"><p class="kicker">End of the line</p><h1>${matches.length === 1 ? 'One match.' : matches.length + ' matches.'}</h1><p class="q-sub">Best fit: <b>${esc(PROF[matches[0]].d)}</b>, at ${r[matches[0]].total}%.</p></div>
+      <div class="stack">${matches.map((c, i) => matchRow(c, r[c].total + '%', esc(PROF[c].tag), 'view', i === 0)).join('')}</div>
+      ${rejected.length ? `<h4 class="list-h">They passed</h4><div class="tagrow">${chips(rejected)}</div>` : ''}
+      ${gotAway.length ? `<h4 class="list-h">You passed. They wouldn't have.</h4><div class="tagrow">${chips(gotAway)}</div>` : ''}
+      <div class="q-actions"><button class="btn primary block" data-act="again">Swipe again</button><button class="btn ghost block" data-act="refine">Change my answers</button></div>`);
     setTabs('matches');
   }
 
   // ------------------------------------------------------------------ sources + popovers
   function openSources() {
+    const stash = sheetWrap.hidden ? null : { html: sheet.innerHTML, mode: sheetMode, cls: sheet.className, top: sheet.scrollTop };
     const src = Object.values(META.sources);
-    openSheet(`<div class="sheet-body" style="padding-top:34px"><h2>Data sources</h2>
-      <p class="bio">Everything is pulled once from public data and saved in this page. Nothing is fetched while you swipe. Pulled <b>${META.data_pulled_at}</b>.</p>
-      ${src.map((s) => `<div class="qa"><small>${esc(s.dataset)}</small><p style="font-size:15px">${esc(s.label)}</p><p class="note" style="text-align:left;margin-top:4px">${esc(s.note)}</p></div>`).join('')}
-      <div class="qa"><small>Windows</small><p style="font-size:14px;line-height:1.5">${Object.entries(META.windows).map(([k, v]) => `<b>${esc(k)}</b>: ${esc(v)}`).join('<br>')}</p></div>
-      <div class="qa"><small>How commute is estimated</small><p style="font-size:14px;font-weight:600;line-height:1.5">${esc(META.commute_method)}</p></div>
-      <p class="note">Neighborhoods are the 42 United Hospital Fund (UHF) areas used by NYC Health. Ranks compare these 42 areas only. ${META.nulls.length} values are missing and shown as "—", never guessed. Profile jokes are not data.</p></div>
-      <div class="sheet-cta"><button class="btn block" data-act="sheet-x">Close</button></div>`, 'sources', true);
+    openSheet(`<div class="sheet-body"><p class="kicker">Data sources</p><h2>Where the numbers come from.</h2>
+      <p class="bio">Pulled once from public data and saved in this page. Nothing is fetched while you swipe. Last pulled <b>${META.data_pulled_at}</b>.</p>
+      ${src.map((s) => `<div class="qa"><small>${esc(s.dataset)}</small><p>${esc(s.label)}</p><p class="fine">${esc(s.note)}</p></div>`).join('')}
+      <div class="qa"><small>Windows</small><p class="fine">${Object.entries(META.windows).map(([k, v]) => `<b>${esc(k)}</b>: ${esc(v)}`).join('<br>')}</p></div>
+      <div class="qa"><small>How commute is estimated</small><p class="fine">${esc(META.commute_method)}</p></div>
+      <p class="fine">Neighborhoods are the 42 United Hospital Fund (UHF) areas used by NYC Health. Ranks compare these 42 areas only. ${META.nulls.length} values are missing and shown as "n/a", never guessed. Profile jokes are not data.</p></div>
+      <div class="sheet-cta"><button class="btn primary block" data-act="sheet-x">Close</button></div>`, 'sources', true);
+    sheetStash = stash;
   }
 
   function showPop(target, f, code) {
@@ -668,17 +682,13 @@
     const qc = t.closest('[data-q]');
     if (qc && $('#chat-in')) { $('#chat-in').value = qc.dataset.q; return sendChat(); }
     const imp = t.closest('[data-imp]');
-    if (imp) return setImp(imp.dataset.imp, Number(imp.dataset.v));
+    if (imp) { U.imp[imp.dataset.imp] = Number(imp.dataset.v); $$('button', imp.parentElement).forEach((b) => b.setAttribute('aria-pressed', String(b === imp))); return; }
     const vibe = t.closest('[data-vibe]');
-    if (vibe) { U.vibe = Number(vibe.dataset.vibe); $$('[data-vibe]').forEach((b) => b.setAttribute('aria-pressed', String(b === vibe))); return; }
+    if (vibe) return pickAndGo(() => { U.vibe = Number(vibe.dataset.vibe); }, vibe);
     const bud = t.closest('[data-budget]');
-    if (bud) { U.budget = bud.dataset.budget; $$('[data-budget]').forEach((b) => b.setAttribute('aria-pressed', String(b === bud))); return; }
+    if (bud) return pickAndGo(() => { U.budget = bud.dataset.budget; }, bud);
     const work = t.closest('[data-work]');
-    if (work) {
-      U.work = work.dataset.work; $$('[data-work]').forEach((b) => b.setAttribute('aria-pressed', String(b === work)));
-      $('#commute-scale').innerHTML = U.work === 'remote' ? '<p class="note">Commute is off, since you work from home.</p>' : scale('commute', 'How much does a short commute matter?');
-      return;
-    }
+    if (work) return pickAndGo(() => { U.work = work.dataset.work; }, work);
 
     const tab = t.closest('[data-tab]');
     if (tab) return goTab(tab.dataset.tab);
@@ -686,28 +696,29 @@
     const act = t.closest('[data-act]'); if (!act) return;
     const a = act.dataset.act, code = act.dataset.code;
     switch (a) {
-      case 'start': return showStep(0);
+      case 'start': S = null; return showStep(QUICK, 0);
       case 'quick': return showLoading();
-      case 'next': {
-        if (step === 0) { const v = $('#name').value.trim(); U.name = v || 'Mystery Renter'; }
-        save();
-        return step + 1 < STEPS.length ? showStep(step + 1) : showLoading();
-      }
-      case 'edit': return showStep(0);
+      case 'next': return nextStep();
+      case 'refine': closeSheet(); return showStep(REFINE, 0);
+      case 'me': return showMe();
+      case 'resume': return renderDeck();
       case 'deck': case 'again': return startDeck();
-      case 'nope': case 'like': case 'super': return swipeButton(a);
-      case 'profile': return openProfile(code);
-      case 'view': return openSheet(`${profileBody(code, true)}<div class="sheet-cta"><button class="btn block" data-act="chat" data-code="${code}" data-from="view">Chat with ${esc(PROF[code].d)}</button><button class="btn alt block" data-act="sheet-x">Back to matches</button></div>`, 'view', true);
+      case 'sources': return openSources();
+      case 'nope': case 'like': return swipeButton(a);
+      case 'view': return openSheet(`${profileBody(code, true)}<div class="sheet-cta"><button class="btn primary block" data-act="chat" data-code="${code}" data-from="view">Send a message</button><button class="btn ghost block" data-act="sheet-x">Back</button></div>`, 'view', true);
       case 'undo': return undoSwipe();
-      case 'info': return openProfile(S.deck[S.idx]);
+      case 'info': return S && S.deck[S.idx] && openProfile(S.deck[S.idx]);
       case 'sheet-pass': closeSheet(); return swipeButton('nope');
       case 'sheet-like': closeSheet(); return swipeButton('like');
+      case 'match-profile': return openMatchProfile(code);
       case 'chat': return openChat(code, act.dataset.from);
       case 'chat-back': return chatFrom === 'match' ? closeAndAdvance() : closeSheet();
-      case 'chat-send': return sendChat();
       case 'sheet-x': {
-        if (sheetMode === 'match') return closeAndAdvance();
-        if (sheetMode === 'reject') return closeAndAdvance();
+        if (sheetMode === 'sources' && sheetStash) {
+          const st = sheetStash; sheetStash = null; sheetMode = st.mode;
+          sheet.className = st.cls; sheet.innerHTML = st.html; sheet.scrollTop = st.top; return;
+        }
+        if (sheetMode === 'match' || sheetMode === 'reject') return closeAndAdvance();
         if (sheetMode === 'chat') return chatFrom === 'match' ? closeAndAdvance() : closeSheet();
         if (sheetMode === 'regret') return keepNo(S.deck[S.idx]);
         return closeSheet();
@@ -718,23 +729,27 @@
     }
   });
   $('#scrim').addEventListener('click', () => { const x = $('[data-act="sheet-x"]', sheet); if (x) x.click(); });
-  $('#btn-sources').addEventListener('click', openSources);
   btnBack.addEventListener('click', () => {
-    if (!S && step > 0 && $('.progress')) return showStep(step - 1);
-    if (S && $('#deck')) return showPreview();
-    if ($('.me-card')) return showStep(STEPS.length - 1);
+    if (view === 'step') {
+      if (step > 0) return showStep(flow, step - 1);
+      return flow === REFINE ? showMe() : showWelcome();
+    }
+    if (view === 'me') return S && S.idx < S.deck.length ? renderDeck() : S ? showResults() : showWelcome();
     showWelcome();
   });
 
-  function keepNo(code) { S.results[code] = { dir: 'nope', accepted: true, total: S.scores[code].total }; closeSheet(); advance(); }
+  function keepNo(code) {
+    S.results[code] = { dir: 'nope', accepted: true, total: S.scores[code].total };
+    closeSheet(); advance(); toast(`Passed on ${PROF[code].d}`, true);
+  }
   function closeAndAdvance() { closeSheet(); advance(); }
 
   document.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && !sheetWrap.hidden) { const x = $('[data-act="sheet-x"]', sheet); if (x) x.click(); return; }
-    if (!S || !$('#deck') || !sheetWrap.hidden) return;
+    if (!S || !$('#deck') || !sheetWrap.hidden || e.target.closest('input')) return;
     if (e.key === 'ArrowRight') swipeButton('like');
     else if (e.key === 'ArrowLeft') swipeButton('nope');
-    else if (e.key === 'ArrowUp') swipeButton('super');
+    else if (e.key === 'z' || e.key === 'Backspace') undoSwipe();
   });
 
   showWelcome();

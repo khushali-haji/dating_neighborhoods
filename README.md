@@ -48,12 +48,12 @@ Neighborhoods are the 42 UHF areas from the NYC Health Dept ZIP table.
 | Green | Parks Properties `enfh-gkve`, acres per 1,000 residents (multi-ZIP parks split evenly) |
 | Density | MODZCTA `pri4-ifjk`, population over polygon area |
 | Transit and commute | MTA subway GTFS, estimated subway time (see `meta.commute_method`) |
-| Rent | Zillow ZORI by ZIP (all homes + multifamily, **not 1BR**), median across the area's ZIPs |
+| Rent | Zillow ZORI by ZIP (all rental types and sizes mixed, no bedroom count), median across the area's ZIPs |
 
 ## Known gaps and open items
 
 - **Commute** is null for areas with no subway route to the work area (Staten Island, parts of Queens). Ferries, buses and LIRR are not modeled.
-- **Rent** is Zillow's index, not an official source and not 1BR.
+- **Rent** is Zillow's index, not an official source and not broken out by bedrooms.
 - **Crime** is Jan to Jun 2026 year-to-date; business districts look worse per resident.
 - **Rat counts** come from inspections that are partly complaint-driven; some areas have small samples (`rat_initial_inspections`).
 - **Quirky stories** in `data/profiles.js` are from general knowledge and need a teammate fact-check.

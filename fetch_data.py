@@ -552,7 +552,7 @@ def main():
             "green": {"label": "NYC Parks Properties", "dataset": "enfh-gkve", "note": "acres per 1,000 residents; multi-ZIP parks split evenly across their ZIPs"},
             "food": {"label": "DOHMH Restaurant Inspection Results", "dataset": "43nn-pn8j", "note": "distinct restaurants inspected in the last 12 months, per sq km"},
             "transit": {"label": "MTA subway GTFS (stations)", "dataset": "web.mta.info/developers", "note": "stations per sq km"},
-            "rent": {"label": "Zillow Observed Rent Index (ZORI)", "dataset": "zillow.com/research/data", "note": "typical rent, all homes + multifamily (not 1BR); median across the area's ZIPs"},
+            "rent": {"label": "Zillow Observed Rent Index (ZORI)", "dataset": "zillow.com/research/data", "note": "typical monthly rent across all rental types and sizes (houses, condos, apartments; no bedroom count); median across the area's ZIPs"},
             "air": {"label": "NYC Community Air Survey, PM2.5", "dataset": "c3uy-2p5r", "note": "annual mean, UHF42 area"},
             "rats": {"label": "Rodent Inspection (initial inspections)", "dataset": "p937-wjvj", "note": "share failing for rat activity"},
             "density": {"label": "MODZCTA population estimate", "dataset": "pri4-ifjk", "note": "people per sq km, polygon area computed from the ZCTA boundaries"},
